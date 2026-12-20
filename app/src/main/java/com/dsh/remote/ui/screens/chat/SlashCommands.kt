@@ -62,7 +62,11 @@ import com.dsh.remote.gateway.LiveSession
 /**
  * 统一 24×24 SVG 矢量图标（用于输入栏 `+` 菜单、`/` 斜杠指令面板、交付物文件卡片）。
  */
-internal enum class ComposerSvgGlyph(private val paths: List<String>) {
+internal enum class ComposerSvgGlyph(
+    private val paths: List<String>,
+    private val strokeWidth: Float = 1.75f,
+    private val fillPaths: List<String> = emptyList(),
+) {
     ALBUM(
         listOf(
             "M5 3 H19 A2 2 0 0 1 21 5 V19 A2 2 0 0 1 19 21 H5 A2 2 0 0 1 3 19 V5 A2 2 0 0 1 5 3 Z",
@@ -155,31 +159,42 @@ internal enum class ComposerSvgGlyph(private val paths: List<String>) {
             "M12 19 H20",
         ),
     ),
-    // ---- 发送菜单四图标：统一线性描边 + 圆角弧线，简约圆润 ----
-    SEND_STEER( // 插话：一道圆润的闪电弧，尖端指向下方（打断注入）
-        listOf(
-            "M13.5 3 C9.5 3 8 7.5 8 10.5 C8 12 6.5 12.5 6 12 C5.5 15.5 7 19 10.5 21 C9.5 17 11 14 14 12.5 C13 12 12.5 11 12.5 10 C12.5 8.5 14 7.5 15.5 7 C15 4.8 14.4 3 13.5 3",
+    // ---- 发送菜单四图标：统一 1.5px 线性描边 + 圆角连接，玻璃卡片风格 ----
+    SEND_STEER( // 插话：聊天气泡 + 一道闪电（打断注入）
+        paths = listOf(
+            "M6 5.5 H17 A3 3 0 0 1 20 8.5 V13.5 A3 3 0 0 1 17 16.5 H11 L7.5 20 V16.5 H6 A3 3 0 0 1 3 13.5 V8.5 A3 3 0 0 1 6 5.5 Z",
+            "M12.2 7.4 L9.4 11.8 H11.9 L10.7 15",
+            "M20.6 2.6 V5.4",
+            "M19.2 4 H22",
+        ),
+        strokeWidth = 1.6f,
+    ),
+    SEND_QUEUE( // 排队：层叠列表（顶行右端折下，底行收短，表示依次入列）
+        paths = listOf(
+            "M5 6.5 H16.8 A2.6 2.6 0 0 1 19.4 9.1",
+            "M5 11.5 H19",
+            "M5 16.5 H13.5",
+        ),
+        strokeWidth = 1.6f,
+    ),
+    SEND_STOP( // 中断：八角形停止牌 + 中央实心方块
+        paths = listOf(
+            "M8.4 3.4 H15.6 L20.6 8.4 V15.6 L15.6 20.6 H8.4 L3.4 15.6 V8.4 L8.4 3.4 Z",
+        ),
+        strokeWidth = 1.6f,
+        fillPaths = listOf(
+            "M10.6 9 H13.4 A1.6 1.6 0 0 1 15 10.6 V13.4 A1.6 1.6 0 0 1 13.4 15 H10.6 A1.6 1.6 0 0 1 9 13.4 V10.6 A1.6 1.6 0 0 1 10.6 9 Z",
         ),
     ),
-    SEND_QUEUE( // 排队：三条逐渐收拢的圆头短弧，表示依次入列
-        listOf(
-            "M6 8 H15 A2 2 0 0 1 15 12 H9",
-            "M6 14 H18 A2 2 0 0 1 18 18 H12",
+    SEND_FORK( // 分叉发送：上方两节点 + 主干汇入下方单节点
+        paths = listOf(
+            "M6.5 9.5 A2.6 2.6 0 1 0 6.5 4.3 A2.6 2.6 0 1 0 6.5 9.5",
+            "M17.5 9.5 A2.6 2.6 0 1 0 17.5 4.3 A2.6 2.6 0 1 0 17.5 9.5",
+            "M12 21.5 A2.6 2.6 0 1 0 12 16.3 A2.6 2.6 0 1 0 12 21.5",
+            "M6.5 9.5 V11.5 A2 2 0 0 0 8.5 13.5 H15.5 A2 2 0 0 0 17.5 11.5 V9.5",
+            "M12 13.5 V16.3",
         ),
-    ),
-    SEND_STOP( // 中断：圆角方形（四角大弧），实心感由描边体现
-        listOf(
-            "M8 6.5 H16 A2.5 2.5 0 0 1 18.5 9 V15 A2.5 2.5 0 0 1 16 17.5 H8 A2.5 2.5 0 0 1 5.5 15 V9 A2.5 2.5 0 0 1 8 6.5 Z",
-        ),
-    ),
-    SEND_FORK( // 分叉：一条主干圆润地分成两岔（对称弧）
-        listOf(
-            "M12 21 V13",
-            "M12 13 C12 10 8 10 6.5 8 C5.5 6.8 5.5 5 5.5 4",
-            "M12 13 C12 10 16 10 17.5 8 C18.5 6.8 18.5 5 18.5 4",
-            "M5.5 4 A1.6 1.6 0 1 0 5.5 4.01",
-            "M18.5 4 A1.6 1.6 0 1 0 18.5 4.01",
-        ),
+        strokeWidth = 1.6f,
     ),
     ;
 
@@ -196,9 +211,16 @@ internal enum class ComposerSvgGlyph(private val paths: List<String>) {
                     pathData = PathParser().parsePathString(d).toNodes(),
                     fill = null,
                     stroke = SolidColor(Color.White),
-                    strokeLineWidth = 1.75f,
+                    strokeLineWidth = strokeWidth,
                     strokeLineCap = StrokeCap.Round,
                     strokeLineJoin = StrokeJoin.Round,
+                )
+            }
+            for (d in fillPaths) {
+                addPath(
+                    pathData = PathParser().parsePathString(d).toNodes(),
+                    fill = SolidColor(Color.White),
+                    stroke = null,
                 )
             }
         }.build()

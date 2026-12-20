@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
@@ -455,6 +456,7 @@ internal fun BotVirtualScreenSidebar(
     val isRunning = if (screen != null) screen.isRunning else (bot?.running == true)
     val isFrozen = screen?.isFrozen == true
     val provisioningActive = screenGateway.vmProvisioning?.isActive == true
+    val botFloatingActive = bot != null && BotScreenPipController.activeBotId == bot.id
 
     // Windows WSL2 首次拉取镜像或启动网关期间自动高频刷新，实时显示下载百分比进度
     LaunchedEffect(screenGateway.starting, provisioningActive, vmSetupBusy, sidebarPresence) {
@@ -473,12 +475,31 @@ internal fun BotVirtualScreenSidebar(
         }
     }
 
-    // Bot 切换 / 组件离开时关闭 WS 流，避免泄漏与旧流继续回帧。
+    // 浮窗内点击「放大」按钮时，由侧边栏宿主打开当前 BOT 的全屏虚拟屏幕。
+    var handledFullscreenRequest by remember(bot?.id) { mutableIntStateOf(BotScreenPipController.fullscreenRequest) }
+    LaunchedEffect(BotScreenPipController.fullscreenRequest, bot?.id) {
+        val req = BotScreenPipController.fullscreenRequest
+        if (req != handledFullscreenRequest) {
+            handledFullscreenRequest = req
+            val targetBot = bot
+            if (targetBot != null && BotScreenPipController.fullscreenBotId == targetBot.id) {
+                BotScreenPipController.closeInApp()
+                if (!isRunning) onStartScreen(targetBot.id)
+                fullscreenOpen = true
+            }
+        }
+    }
+
+    // Bot 切换 / 组件离开时关闭 WS 流，避免泄漏与旧流继续回帧；浮窗也一并收起。
+    val disposedBotId = bot?.id
     DisposableEffect(bot?.id) {
         onDispose {
             onCloseScreenWs()
             onTerminalOpenChange(false)
             onHomeFilesOpenChange(false)
+            if (disposedBotId != null && BotScreenPipController.activeBotId == disposedBotId) {
+                BotScreenPipController.closeInApp()
+            }
         }
     }
 
@@ -494,9 +515,14 @@ internal fun BotVirtualScreenSidebar(
     // 关键：key 里不含 refreshNonce / sidebarMoving / fullscreenOpen —— 输入与侧栏滑动不再触发
     // 取流协程重建（重建=断流重连=黑屏等待），这是"操作不跟手"的主因之一。
     LaunchedEffect(bot?.id, isRunning, isFrozen, streamNonce, sidebarPresence, isNativeAndroidBrowser, terminalOpen, homeFilesOpen) {
-        // UI 常驻挂载；侧边栏收起、终端/远程文件传输打开或本机原生浏览器正在前台独享 WebView 时暂停取流，退出后立即恢复。
+        // UI 常驻挂载；侧边栏收起、终端/远程文件传输打开或本机原生浏览器正在前台独享 WebView 时暂停取流，
+        // 但浮窗 / 全屏虚拟屏打开期间必须继续取流，退出后立即恢复。
         snapshotFlow {
-            sidebarPresence.rightVisible && !terminalOpen && !homeFilesOpen && !(isNativeAndroidBrowser && fullscreenOpen)
+            val sidebarVisible = sidebarPresence.rightVisible && !terminalOpen && !homeFilesOpen &&
+                !(isNativeAndroidBrowser && fullscreenOpen)
+            val floatingVisible = bot?.id != null && BotScreenPipController.activeBotId == bot?.id
+            val fullscreenNeedsStream = fullscreenOpen && !isNativeAndroidBrowser
+            sidebarVisible || floatingVisible || fullscreenNeedsStream
         }.collectLatest { visible ->
         if (!visible) {
             onCloseScreenWs()
@@ -507,16 +533,25 @@ internal fun BotVirtualScreenSidebar(
         // 否则会永久停在「正在获取画面…」——此前就是因为 healthy 字段根本不存在而踩了这个坑。
         if (!isRunning && screen != null && screenState == "STOPPED") {
             previewBitmap = null
+            if (BotScreenPipController.activeBotId == targetBot.id) {
+                BotScreenPipController.clearFrame()
+            }
             return@collectLatest
         }
 
         // 帧处理：单一 Compositor 复用 + 实时帧率统计。三条取帧路径共用，避免重复分配。
         var compositor: Dsh1.Compositor? = null
+        val publishFrame: (ImageBitmap, Int, Int) -> Unit = { image, width, height ->
+            previewBitmap = image
+            if (BotScreenPipController.activeBotId == targetBot.id) {
+                BotScreenPipController.updateFrame(image, width, height)
+            }
+        }
         val frameHandler: (Dsh1.Frame) -> Unit = { frame ->
             screenWidth = frame.width.coerceAtLeast(1)
             screenHeight = frame.height.coerceAtLeast(1)
             val comp = compositor ?: Dsh1.Compositor(screenWidth, screenHeight).also { compositor = it }
-            previewBitmap = comp.compose(frame).asImageBitmap()
+            publishFrame(comp.compose(frame).asImageBitmap(), screenWidth, screenHeight)
             val nowMs = System.currentTimeMillis()
             frameArrivalMs.addLast(nowMs)
             while (frameArrivalMs.isNotEmpty() && nowMs - frameArrivalMs.peekFirst() > 1_000L) {
@@ -541,7 +576,7 @@ internal fun BotVirtualScreenSidebar(
                     if (bmp != null && wsFrames == 0 && previewBitmap == null) {
                         screenWidth = frame.width.coerceAtLeast(1)
                         screenHeight = frame.height.coerceAtLeast(1)
-                        previewBitmap = bmp
+                        publishFrame(bmp, screenWidth, screenHeight)
                     }
                 }
             }
@@ -613,7 +648,7 @@ internal fun BotVirtualScreenSidebar(
                                     screenWidth = frame.width.coerceAtLeast(1)
                                     screenHeight = frame.height.coerceAtLeast(1)
                                     val comp = httpCompositor ?: Dsh1.Compositor(screenWidth, screenHeight).also { httpCompositor = it }
-                                    previewBitmap = comp.compose(frame).asImageBitmap()
+                                    publishFrame(comp.compose(frame).asImageBitmap(), screenWidth, screenHeight)
                                     framesThisConn++
                                     // 实时帧率：只统计最近 1 秒内到达的帧
                                     run {
@@ -653,6 +688,10 @@ internal fun BotVirtualScreenSidebar(
             // 表现为滑出侧栏后画面停在旧帧）；Compose 重组节流已由 sidebarMoving 在上游处理。
             if (true) {
                 fetchPreview(targetBot.id, true).onSuccess { frame ->
+                    val frameW = frame.width.coerceAtLeast(1)
+                    val frameH = frame.height.coerceAtLeast(1)
+                    screenWidth = frameW
+                    screenHeight = frameH
                     val bytes = frame.bytes
                     val hash = bytes.contentHashCode()
                     val unchanged = bytes.size == lastBytesLength && hash == lastBytesHash
@@ -663,7 +702,7 @@ internal fun BotVirtualScreenSidebar(
                             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)?.asImageBitmap()
                         }
                         if (bmp != null) {
-                            previewBitmap = bmp
+                            publishFrame(bmp, frameW, frameH)
                             // 回退轮询也计入实时帧率（只有画面真正变化才计，静止时显示 0 是正确语义）
                             run {
                                 val nowMs = System.currentTimeMillis()
@@ -675,8 +714,6 @@ internal fun BotVirtualScreenSidebar(
                             }
                         }
                     }
-                    screenWidth = frame.width.coerceAtLeast(1)
-                    screenHeight = frame.height.coerceAtLeast(1)
                     pointerX = frame.pointerX
                     pointerY = frame.pointerY
                     if (System.currentTimeMillis() - lastCursorMoveMs > 900L) {
@@ -836,6 +873,16 @@ internal fun BotVirtualScreenSidebar(
                                 onProbeMirrors = onProbeMirrors,
                                 onSetupVm = onSetupVm,
                                 onTerminalClick = { terminalOpen = true },
+                                floatingActive = botFloatingActive,
+                                onToggleFloating = {
+                                    if (BotScreenPipController.activeBotId == bot.id) {
+                                        BotScreenPipController.closeInApp()
+                                    } else {
+                                        BotScreenPipController.openInApp(bot.id)
+                                        if (!isRunning) onStartScreen(bot.id)
+                                        if (screen?.state == "HUMAN_TAKEOVER") onReleaseScreen(bot.id)
+                                    }
+                                },
                             )
                             BotSidebarHostSection(
                                 palette = sidebarPalette,
@@ -1078,6 +1125,8 @@ private fun BotSidebarVirtualScreenSection(
     onProbeMirrors: () -> Unit,
     onSetupVm: () -> Unit,
     onTerminalClick: () -> Unit,
+    floatingActive: Boolean = false,
+    onToggleFloating: () -> Unit = {},
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -1200,12 +1249,12 @@ private fun BotSidebarVirtualScreenSection(
         }
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
             BotSidebarActionButton(
-                label = if (isNativeAndroidBrowser) "打开浏览器" else "终端",
+                label = if (isNativeAndroidBrowser) "浏览器" else "终端",
                 icon = if (isNativeAndroidBrowser) Icons.Filled.Public else Icons.Filled.Terminal,
                 style = BotSidebarActionStyle.NEUTRAL,
                 palette = palette,
@@ -1220,6 +1269,15 @@ private fun BotSidebarVirtualScreenSection(
                 palette = palette,
                 enabled = !actionBusy && !vmSetupBusy,
                 onClick = if (isRunning) onStopScreen else onStartScreen,
+                modifier = Modifier.weight(1f),
+            )
+            BotSidebarActionButton(
+                label = "浮窗",
+                icon = Icons.Filled.PictureInPicture,
+                style = if (floatingActive) BotSidebarActionStyle.PRIMARY else BotSidebarActionStyle.NEUTRAL,
+                palette = palette,
+                enabled = !actionBusy && !vmSetupBusy,
+                onClick = onToggleFloating,
                 modifier = Modifier.weight(1f),
             )
         }

@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>加号功能面板玻璃卡片 - 预览</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; min-height: 100%;
+    background: #05060a;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Noto Sans SC", sans-serif;
+    color: #fff;
+  }
+  .stage {
+    position: relative;
+    width: 390px; min-height: 844px; margin: 0 auto;
+    background: radial-gradient(120% 70% at 50% 100%, #12151d 0%, #0a0c11 55%, #06070b 100%);
+    overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+
+  /* ---- 背景：模拟会话内容（仅用于衬托弹层，不属于组件） ---- */
+  .chat {
+    flex: 1; padding: 44px 12px 0;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .ghost-card {
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 16px;
+    background: rgba(18,20,26,0.72);
+    padding: 14px 16px;
+    color: #8b919d;
+    font-size: 13px;
+  }
+  .ghost-card .row { display: flex; align-items: center; gap: 10px; }
+  .ghost-card .ring {
+    width: 22px; height: 22px; border-radius: 50%;
+    border: 1.5px solid rgba(255,255,255,0.35); flex: none;
+  }
+  .ghost-card .title { color: #d9dbe2; font-size: 14px; font-weight: 600; }
+  .ghost-input {
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 12px;
+    background: rgba(15,17,22,0.8);
+    padding: 13px 14px;
+    color: #9aa0ab; font-size: 14px;
+    margin-top: 12px;
+  }
+  .ghost-send {
+    margin-top: 12px; height: 34px; border-radius: 999px;
+    background: #f2f3f5;
+  }
+
+  /* ---- 底部输入卡片（保持原样） ---- */
+  .composer-wrap { padding: 0 12px 14px; }
+  .composer {
+    position: relative;
+    border-radius: 26px;
+    background: #15171d;
+    border: 1px solid rgba(255,255,255,0.08);
+    padding: 12px 12px 8px;
+    min-height: 118px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .composer .draft-caret {
+    width: 3px; height: 16px; background: #f2f3f5; border-radius: 1px; margin: 4px 0 0 2px;
+  }
+  .controls {
+    display: flex; align-items: center; gap: 10px;
+    padding: 0 12px 0 10px; height: 36px;
+  }
+  .circle-btn {
+    width: 36px; height: 36px; border-radius: 50%; flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid rgba(255,255,255,0.10);
+    background: #1c1f27;
+    color: #fff;
+  }
+  .circle-btn svg { width: 18px; height: 18px; }
+  .model-name {
+    flex: 1; color: #c6c9d1; font-size: 14px; font-weight: 500;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .mic-btn { background: transparent; border: none; color: #9ba1ac; }
+  .send-wrapper { position: relative; display: inline-flex; }
+  .send-btn {
+    width: 36px; height: 36px; border-radius: 50%; border: none;
+    background: linear-gradient(180deg, #4a80e8, #3a6ad6);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #fff; cursor: pointer;
+    box-shadow: 0 4px 12px rgba(48,96,214,0.35);
+    transition: transform .18s cubic-bezier(.34,1.56,.64,1);
+  }
+  .send-btn:active { transform: scale(.9); }
+  .send-btn svg { width: 18px; height: 18px; }
+  .add-btn { transition: transform .26s cubic-bezier(.22,1,.36,1); }
+  .add-btn.is-open { transform: rotate(45deg); }
+
+
+  /* ---- 加号功能面板：与发送菜单同款玻璃卡片 ---- */
+  .add-popover {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 0;
+    width: 276px;
+    padding: 8px;
+    border-radius: 18px;
+    background:
+      linear-gradient(160deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0) 38%, rgba(124,183,255,0.04) 100%),
+      linear-gradient(155deg, rgba(39,43,54,0.95) 0%, rgba(29,32,41,0.94) 50%, rgba(19,21,26,0.93) 100%);
+    backdrop-filter: blur(24px) saturate(1.2);
+    -webkit-backdrop-filter: blur(24px) saturate(1.2);
+    border: 1px solid rgba(255,255,255,0.12);
+    box-shadow:
+      0 16px 36px rgba(0,0,0,0.50),
+      0 4px 12px rgba(0,0,0,0.25),
+      0 0 0 .5px rgba(255,255,255,0.04),
+      inset 0 1px 0 rgba(255,255,255,0.14);
+    transform-origin: bottom left;
+    opacity: 0;
+    visibility: hidden;
+    transform: scale(0.6) translateY(20px);
+    pointer-events: none;
+    transition:
+      opacity 240ms cubic-bezier(0.25, 1, 0.5, 1),
+      transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      visibility 240ms;
+  }
+  .add-popover::before {
+    content: "";
+    position: absolute; left: 18px; right: 18px; top: 1px; height: 1px;
+    background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.16), rgba(255,255,255,0));
+    pointer-events: none;
+  }
+  .add-popover::after {
+    content: "";
+    position: absolute;
+    bottom: -6px;
+    left: 12px; /* 箭头中心距卡片左缘 18px，与 36px 加号按钮中心对齐 */
+    width: 12px; height: 6px;
+    background: rgba(19,21,26,0.94);
+    clip-path: polygon(0 0, 100% 0, 50% 100%);
+    filter: drop-shadow(0 1px 0 rgba(255,255,255,0.10));
+  }
+  .add-popover.is-open {
+    opacity: 1; visibility: visible;
+    transform: scale(1) translateY(0);
+    pointer-events: auto;
+  }
+  .add-group { opacity: 0; transform: translateY(8px); }
+  .add-popover.is-open .add-group {
+    animation: addItemIn 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .add-popover.is-open .add-group:nth-of-type(1) { animation-delay: 30ms; }
+  .add-popover.is-open .add-group:nth-of-type(2) { animation-delay: 55ms; }
+  .add-popover.is-open .add-group:nth-of-type(3) { animation-delay: 80ms; }
+  .add-popover.is-open .add-group:nth-of-type(4) { animation-delay: 105ms; }
+  .add-popover.is-open .add-group:nth-of-type(5) { animation-delay: 130ms; }
+  @keyframes addItemIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .quick-row { display: flex; gap: 8px; }
+  .quick-tile {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 12px 4px;
+    border-radius: 14px;
+    background: rgba(255,255,255,0.055);
+    border: 1px solid rgba(255,255,255,0.07);
+    color: #fff; font-family: inherit; font-size: 12.5px; font-weight: 500;
+    cursor: pointer;
+    transition: background .14s ease, transform .18s cubic-bezier(.34,1.56,.64,1);
+  }
+  .quick-tile:hover, .quick-tile:active { background: rgba(255,255,255,0.10); }
+  .quick-tile:active { transform: scale(.96); }
+  .quick-tile .glyph {
+    width: 36px; height: 36px; border-radius: 11px;
+    display: inline-flex; align-items: center; justify-content: center;
+    margin-bottom: 7px;
+    border: 1px solid currentColor;
+  }
+  .quick-tile .glyph svg { width: 19px; height: 19px; }
+  .quick-tile.album  .glyph { color: #3B82F6; background: rgba(59,130,246,0.18); border-color: rgba(59,130,246,0.24); }
+  .quick-tile.camera .glyph { color: #10B981; background: rgba(16,185,129,0.18); border-color: rgba(16,185,129,0.24); }
+  .quick-tile.file   .glyph { color: #F59E0B; background: rgba(245,158,11,0.18); border-color: rgba(245,158,11,0.24); }
+  .add-divider { height: 1px; margin: 6px 14px 4px; background: rgba(255,255,255,0.06); }
+  .add-row {
+    display: flex; align-items: center; gap: 10px;
+    width: 100%; height: 40px; padding: 0 10px;
+    border: none; border-radius: 12px; background: transparent;
+    color: #fff; font-family: inherit; font-size: 14px; font-weight: 500;
+    cursor: pointer; text-align: left;
+    transition: background .15s ease;
+  }
+  .add-row:hover, .add-row:active, .add-row.expanded { background: rgba(255,255,255,0.08); }
+  .add-row .row-icon { width: 20px; height: 20px; flex: none; display: inline-flex; }
+  .add-row .row-icon svg { width: 100%; height: 100%; }
+  .add-row.perm .row-icon { color: #6EA8FF; }
+  .add-row.model { height: 42px; }
+  .add-row.model .row-icon { color: #B18CFF; }
+  .perm-pill {
+    padding: 3px 8px; border-radius: 8px;
+    background: rgba(110,168,255,0.16); color: #6EA8FF;
+    font-size: 11.5px; font-weight: 500; white-space: nowrap;
+  }
+  .chev { width: 16px; height: 16px; color: #8B919D; flex: none; transition: transform .2s ease; }
+  .add-row.expanded .chev { transform: rotate(180deg); }
+  .model-name { flex: 1; min-width: 0; color: #8B919D; font-size: 12.5px; font-weight: 400;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .perm-panel { display: none; padding: 2px 6px 4px; }
+  .perm-panel.open { display: block; }
+  .perm-opt {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.045);
+    margin-top: 4px; cursor: pointer;
+  }
+  .perm-opt.selected { background: rgba(110,168,255,0.14); }
+  .perm-opt .opt-name { color: #fff; font-size: 13px; }
+  .perm-opt.selected .opt-name { color: #6EA8FF; font-weight: 600; }
+  .perm-opt .opt-desc { color: #8B919D; font-size: 11px; margin-top: 2px; }
+  .perm-opt .check { color: #6EA8FF; font-size: 15px; }
+  @media (prefers-reduced-motion: reduce) {
+    .add-popover, .add-group, .add-btn { transition: none !important; animation: none !important; }
+    .add-popover.is-open .add-group { opacity: 1; transform: none; }
+  }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="chat">
+    <div class="ghost-card">
+      <div class="row"><span class="ring"></span><span class="title">运行命令</span><span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-left:4px;">Check local toolchain and listen...</span><span>⌄</span></div>
+      <div style="margin-top:10px; padding-left:32px;">时长/画幅/改编幅度我自己说</div>
+      <div style="margin-top:10px; padding-left:32px;">Check evolving ...</div>
+      <div style="margin-top:10px; text-align:right;">9秒</div>
+    </div>
+  </div>
+
+  <div class="composer-wrap">
+    <div class="composer">
+      <div class="draft-caret"></div>
+      <div class="controls">
+        <span class="send-wrapper">
+          <button class="circle-btn add-btn is-open" id="addBtn" aria-label="添加与控制" aria-expanded="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <div class="add-popover is-open" id="addPopover" role="menu" aria-label="添加与控制">
+            <div class="add-group quick-row">
+              <button class="quick-tile album" aria-label="相册">
+                <span class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="16" height="18" rx="2"/><circle cx="9" cy="8.5" r="1.5"/><path d="M21 15L16 10L5 21"/></svg></span>
+                相册
+              </button>
+              <button class="quick-tile camera" aria-label="拍照">
+                <span class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4H9.5L7.5 7H4A2 2 0 0 0 2 9V18A2 2 0 0 0 4 20H20A2 2 0 0 0 22 18V9A2 2 0 0 0 20 7H16.5L14.5 4Z"/><circle cx="12" cy="13" r="3"/></svg></span>
+                拍照
+              </button>
+              <button class="quick-tile file" aria-label="添加文件">
+                <span class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05L12.25 20.24A6 6 0 0 1 3.76 11.76L12.95 2.57A4 4 0 0 1 18.61 8.23L9.41 17.42A2 2 0 0 1 6.59 14.59L15.07 6.1"/></svg></span>
+                添加文件
+              </button>
+            </div>
+
+            <div class="add-group">
+              <div class="add-divider"></div>
+              <button class="add-row perm" id="permRow" aria-expanded="false">
+                <span class="row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5L4.5 5.5V11.5C4.5 16.5 7.7 20.3 12 21.5C16.3 20.3 19.5 16.5 19.5 11.5V5.5L12 2.5Z"/><path d="M12 8.5V12.5"/><path d="M12 15.5V16"/></svg></span>
+                工作区权限
+                <span class="perm-pill">完全权限</span>
+                <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+              </button>
+              <div class="perm-panel" id="permPanel">
+                <div class="perm-opt"><div><div class="opt-name">只读访问</div><div class="opt-desc">仅查看工作区内容</div></div></div>
+                <div class="perm-opt"><div><div class="opt-name">工作区内修改</div><div class="opt-desc">仅允许修改当前工作区</div></div></div>
+                <div class="perm-opt selected"><div><div class="opt-name">完全权限</div><div class="opt-desc">不限制文件与命令</div></div><span class="check">✓</span></div>
+              </div>
+            </div>
+
+            <div class="add-group">
+              <button class="add-row model" aria-label="切换模型">
+                <span class="row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3L4 7L12 11L20 7L12 3Z"/><path d="M4 12L12 16L20 12"/><path d="M4 17L12 21L20 17"/></svg></span>
+                切换模型
+                <span class="model-name">workbuddy/cn:deepse...</span>
+              </button>
+            </div>
+          </div>
+        </span>
+        <span class="model-name">workbuddy/c...</span>
+        <button class="circle-btn mic-btn" aria-label="语音">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
+        </button>
+        <span class="send-wrapper">
+          <button class="send-btn" aria-label="发送">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+          </button>
+        </span>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  const addBtn = document.getElementById('addBtn');
+  const addPop = document.getElementById('addPopover');
+  const permRow = document.getElementById('permRow');
+  const permPanel = document.getElementById('permPanel');
+  const params = new URLSearchParams(location.search);
+  if (!params.has('still')) {
+    addBtn.addEventListener('click', () => {
+      const open = addPop.classList.toggle('is-open');
+      addBtn.classList.toggle('is-open', open);
+      addBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    permRow.addEventListener('click', () => {
+      const open = permPanel.classList.toggle('open');
+      permRow.classList.toggle('expanded', open);
+      permRow.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+  }
+</script>
+</body>
+</html>

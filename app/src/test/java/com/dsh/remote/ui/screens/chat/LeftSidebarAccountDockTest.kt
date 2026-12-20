@@ -1,10 +1,14 @@
 package com.dsh.remote.ui.screens.chat
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import com.dsh.remote.gateway.ConnectionKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -82,16 +86,19 @@ class LeftSidebarAccountDockTest {
             )
         }
 
-        // 最下方展开按钮显示登录的 Remote 账号 + 当前连接设备状态；展开态右侧只露出云端图标按钮
+        // 展开态：设备行只保留名称/状态，底部个人资料条显示账号与「arm · 在线」
         composeRule.onNodeWithText("1206047395@qq.com").assertIsDisplayed()
         composeRule.onNodeWithText("arm · 在线").assertIsDisplayed()
+        composeRule.onAllNodesWithText("arm").assertCountEquals(1)
+        composeRule.onNodeWithText("https://quaybot.cc.cd/1206047395/remote1").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("云端设备与账号").assertIsDisplayed()
         composeRule.onNodeWithText("云端").assertDoesNotExist()
         composeRule.onNodeWithText("退出").assertDoesNotExist()
 
-        // 展开区域纯展示所添加和连接的设备及添加按钮
-        composeRule.onNodeWithText("连接设备 (2)").assertIsDisplayed()
-        composeRule.onNodeWithText("arm").assertIsDisplayed()
+        // 展开区域：标题 + 数量徽标 + 添加按钮 + 设备名称 + 右对齐在线状态
+        composeRule.onNodeWithText("连接设备").assertIsDisplayed()
+        composeRule.onNodeWithText("2").assertIsDisplayed()
+        composeRule.onNodeWithText("添加").assertIsDisplayed()
         composeRule.onNodeWithText("work-pc").assertIsDisplayed()
         composeRule.onNodeWithText("不在线").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("添加设备").assertIsDisplayed()
@@ -107,7 +114,8 @@ class LeftSidebarAccountDockTest {
         composeRule.onNodeWithContentDescription("添加设备").performClick()
         assertTrue(addClicked)
 
-        composeRule.onAllNodes(androidx.compose.ui.test.hasContentDescription("编辑设备"))[1].performClick()
+        // 长按设备行进入编辑连接的设备页面
+        composeRule.onNodeWithText("work-pc").performTouchInput { longClick() }
         assertEquals(1, editIdx)
     }
 
@@ -139,8 +147,11 @@ class LeftSidebarAccountDockTest {
             )
         }
 
-        composeRule.onNodeWithText("1206047395@qq.com").assertIsDisplayed()
-        composeRule.onNodeWithText("arm · 在线").assertIsDisplayed()
+        // 收起态设备面板仍保留在组合树里（离屏/透明），因此触发条 + 隐藏列表各有一处 "arm"
+        composeRule.onAllNodesWithText("arm").assertCountEquals(2)
+        composeRule.onNodeWithText("arm · 在线").assertDoesNotExist()
+        composeRule.onNodeWithText("1206047395@qq.com").assertDoesNotExist()
+        composeRule.onNodeWithText("https://quaybot.cc.cd/1206047395/remote1").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("云端设备与账号").assertDoesNotExist()
         composeRule.onNodeWithText("云端").assertDoesNotExist()
         composeRule.onNodeWithText("退出").assertDoesNotExist()
@@ -178,7 +189,9 @@ class LeftSidebarAccountDockTest {
         }
 
         composeRule.onNodeWithText("Remote 未登录").assertIsDisplayed()
+        composeRule.onAllNodesWithText("arm").assertCountEquals(1)
         composeRule.onNodeWithText("arm · 在线").assertIsDisplayed()
+        composeRule.onNodeWithText("1206047395@qq.com").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("登录 Remote").assertIsDisplayed()
         composeRule.onNodeWithText("登录").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("登录 Remote").performClick()

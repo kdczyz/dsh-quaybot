@@ -8,8 +8,8 @@ plugins {
 }
 
 // 版本号单一来源：改这里即可，defaultConfig 与 dist 产物命名同时生效
-// 1.1.0 为正式发行版；此前的 1.2.9 属内部测试包，versionCode 保持递增以便覆盖安装。
-val appVersionName = "1.1.0"
+// 1.1.1 为正式发行版；此前的 1.2.9 属内部测试包，versionCode 保持递增以便覆盖安装。
+val appVersionName = "1.1.1"
 
 // release 签名：优先读项目根目录 keystore.properties（不入库），缺失时回退 debug 签名。
 // keystore.properties 示例：
@@ -32,7 +32,7 @@ android {
         applicationId = "com.dsh.remote"
         minSdk = 26
         targetSdk = 34
-        versionCode = 130
+        versionCode = 131
         versionName = appVersionName
         // 日志采集版才把它置 true（见 devlog 构建类型），正式/测试包恒为 false。
         buildConfigField("boolean", "DEV_LOG", "false")
@@ -164,12 +164,6 @@ dependencies {
 
     // OkHttp for HTTP + WebSocket with cookie jar
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-
-    // 二维码：ZXing core 负责编解码，CameraX 负责实时预览与图像分析
-    implementation("com.google.zxing:core:3.5.3")
-    implementation("androidx.camera:camera-camera2:1.3.4")
-    implementation("androidx.camera:camera-lifecycle:1.3.4")
-    implementation("androidx.camera:camera-view:1.3.4")
 
     // JSON
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.2")

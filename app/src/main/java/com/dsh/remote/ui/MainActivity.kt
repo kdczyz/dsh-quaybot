@@ -42,6 +42,9 @@ import com.dsh.remote.localdsh.LocalDshService
 import com.dsh.remote.notify.DshNotificationManager
 import com.dsh.remote.ssh.KnownHostsStore
 import com.dsh.remote.ui.screens.GatewayApp
+import com.dsh.remote.ui.screens.chat.BotScreenInAppFloatingContent
+import com.dsh.remote.ui.screens.chat.BotScreenPipContent
+import com.dsh.remote.ui.screens.chat.BotScreenPipController
 import com.dsh.remote.ui.screens.chat.DshTheme
 import com.dsh.remote.ui.screens.chat.FullscreenOverlayController
 import com.dsh.remote.ui.screens.chat.HostScreenInAppFloatingContent
@@ -49,6 +52,7 @@ import com.dsh.remote.ui.screens.chat.HostScreenPipContent
 import com.dsh.remote.ui.screens.chat.HostScreenPipController
 import com.dsh.remote.ui.screens.chat.LocalFullscreenOverlayController
 import com.dsh.remote.ui.screens.chat.ThinkingEffectPrefs
+import com.dsh.remote.ui.screens.feedback.ShakeFeedbackHost
 
 /** 空点击反馈：不绘制任何按压效果，用于全局取消灰色涟漪。 */
 private object NoRippleIndication : IndicationNodeFactory {
@@ -115,6 +119,9 @@ class MainActivity : ComponentActivity() {
         HostScreenPipController.enterPip = { screenW, screenH, sourceRect ->
             enterHostScreenPip(screenW, screenH, sourceRect)
         }
+        BotScreenPipController.enterPip = { screenW, screenH, sourceRect ->
+            enterBotScreenPip(screenW, screenH, sourceRect)
+        }
         // 冷启动经 GitHub 深链打开时，intent 在 onCreate 里，需主动处理一次。
         vm.handleNotificationIntent(intent)
         lifecycle.addObserver(LifecycleEventObserver { _, event ->
@@ -175,14 +182,24 @@ class MainActivity : ComponentActivity() {
                         Surface(modifier = Modifier.fillMaxSize()) {
                             GatewayApp(vm = vm)
                         }
+                        // 摇一摇反馈：前台任意页面摇动手机，从底部弹出问题反馈与建议抽屉。
+                        ShakeFeedbackHost()
                         val inPip = HostScreenPipController.isInPip
                         val inAppFloating = HostScreenPipController.inAppFloatingVisible
+                        val botInPip = BotScreenPipController.isInPip
+                        val botInAppFloating = BotScreenPipController.inAppFloatingVisible
                         if (!inPip && inAppFloating) {
                             HostScreenInAppFloatingContent(vm = vm)
+                        }
+                        if (!botInPip && botInAppFloating) {
+                            BotScreenInAppFloatingContent()
                         }
                         fullscreenOverlayController.content?.invoke()
                         if (inPip) {
                             HostScreenPipContent(vm = vm)
+                        }
+                        if (botInPip) {
+                            BotScreenPipContent()
                         }
                     }
                     if (vm.localDshControlDialogVisible) {
@@ -269,6 +286,23 @@ class MainActivity : ComponentActivity() {
         return ok
     }
 
+    /** 进入 BOT 虚拟屏原生画中画：复用与标准模式相同的系统小窗能力。 */
+    private fun enterBotScreenPip(screenW: Int, screenH: Int, sourceRect: Rect?): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pipSupported) return false
+        if (isInPictureInPictureMode) return true
+        if (BotScreenPipController.activeBotId == null) return false
+
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(clampPipRatio(screenW, screenH))
+        if (sourceRect != null && !sourceRect.isEmpty) {
+            builder.setSourceRectHint(Rect(sourceRect))
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return runCatching { enterPictureInPictureMode(builder.build()) }.getOrDefault(false)
+    }
+
     private fun clampPipRatio(screenW: Int, screenH: Int): Rational {
         val w = screenW.coerceAtLeast(1)
         val h = screenH.coerceAtLeast(1)
@@ -299,6 +333,11 @@ class MainActivity : ComponentActivity() {
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // BOT 虚拟屏 PiP：画面由侧边栏取流协程持续供帧，只切换 PiP 状态即可。
+        if (BotScreenPipController.activeBotId != null) {
+            BotScreenPipController.isInPip = isInPictureInPictureMode
+            return
+        }
         HostScreenPipController.isInPip = isInPictureInPictureMode
         if (!::vm.isInitialized) return
         if (isInPictureInPictureMode) {
@@ -317,9 +356,17 @@ class MainActivity : ComponentActivity() {
      */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!HostScreenPipController.inAppFloatingVisible) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pipSupported) return
         if (isInPictureInPictureMode) return
+        if (BotScreenPipController.inAppFloatingVisible) {
+            enterBotScreenPip(
+                BotScreenPipController.screenWidth.coerceAtLeast(2),
+                BotScreenPipController.screenHeight.coerceAtLeast(2),
+                null,
+            )
+            return
+        }
+        if (!HostScreenPipController.inAppFloatingVisible) return
         val w = vm.hostScreenStreamState.width.coerceAtLeast(2)
         val h = vm.hostScreenStreamState.height.coerceAtLeast(2)
         enterHostScreenPip(w, h, null)
@@ -327,9 +374,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         HostScreenPipController.enterPip = null
+        BotScreenPipController.enterPip = null
         val wasInPip = HostScreenPipController.isInPip
         HostScreenPipController.isInPip = false
         HostScreenPipController.inAppFloatingVisible = false
+        BotScreenPipController.isInPip = false
+        BotScreenPipController.closeInApp()
         if (::vm.isInitialized && (wasInPip || isFinishing)) {
             vm.releaseHostScreen()
             vm.closeHostScreenWs()

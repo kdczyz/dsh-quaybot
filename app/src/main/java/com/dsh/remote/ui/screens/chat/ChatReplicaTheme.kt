@@ -21,6 +21,39 @@ internal object DshTheme {
     data class Palette(
         val isLight: Boolean,
         val bgBlack: Color,
+        val mainBg: Color,
+        val sidebarBg: Color,
+        val sidebarDivider: Color,
+        val sidebarSearchBg: Color,
+        val sidebarSelectedBg: Color,
+        val sidebarTextPrimary: Color,
+        val sidebarTextSelected: Color,
+        val sidebarTextMuted: Color,
+        val sidebarTextSubtle: Color,
+        val sidebarTextMore: Color,
+        val sidebarDockBg: Color,
+        val sidebarDockBorder: Color,
+        val sidebarActionBg: Color,
+        val sidebarActionBorder: Color,
+        val sidebarActionIcon: Color,
+        val sidebarPinAccent: Color,
+        val sidebarOnlineDot: Color,
+        val devicePanelBg: Color,
+        val devicePanelGlow: Color,
+        val devicePanelDivider: Color,
+        val deviceHeaderText: Color,
+        val deviceTextPrimary: Color,
+        val deviceTextMuted: Color,
+        val deviceAccent: Color,
+        val deviceStatusOnline: Color,
+        val deviceStatusOffline: Color,
+        val deviceBadgeBg: Color,
+        val deviceBadgeText: Color,
+        val deviceSwitchBg: Color,
+        val deviceSwitchActiveBg: Color,
+        val deviceSwitchActiveText: Color,
+        val deviceSwitchInactiveText: Color,
+        val deviceProfilePillBg: Color,
         val bubbleGray: Color,
         val sessionActiveGray: Color,
         val bubbleBlue: Color,
@@ -37,6 +70,39 @@ internal object DshTheme {
     val LightPalette = Palette(
         isLight = true,
         bgBlack = Color(0xFFF5F6F7),
+        mainBg = Color(0xFFF5F6F7),
+        sidebarBg = Color(0xFFF5F6F7),
+        sidebarDivider = Color(0xFFE0E3EA),
+        sidebarSearchBg = Color(0xFFFFFFFF),
+        sidebarSelectedBg = Color(0xFFE4E9F2),
+        sidebarTextPrimary = Color(0xFF3B4250),
+        sidebarTextSelected = Color(0xFF111827),
+        sidebarTextMuted = Color(0xFF6B7280),
+        sidebarTextSubtle = Color(0xFF8A93A3),
+        sidebarTextMore = Color(0xFF6B7280),
+        sidebarDockBg = Color(0xFFFFFFFF),
+        sidebarDockBorder = Color(0xFFE0E3EA),
+        sidebarActionBg = Color(0xFFE8EEF8),
+        sidebarActionBorder = Color(0xFFC9D9F0),
+        sidebarActionIcon = Color(0xFF0A7CFF),
+        sidebarPinAccent = Color(0xFFD97706),
+        sidebarOnlineDot = Color(0xFF10B981),
+        devicePanelBg = Color(0xFFFFFFFF),
+        devicePanelGlow = Color(0xFFFFFFFF),
+        devicePanelDivider = Color(0xFFE6E9EF),
+        deviceHeaderText = Color(0xFF111827),
+        deviceTextPrimary = Color(0xFF1F2937),
+        deviceTextMuted = Color(0xFF7E8390),
+        deviceAccent = Color(0xFF0A7CFF),
+        deviceStatusOnline = Color(0xFF10B981),
+        deviceStatusOffline = Color(0xFF8A93A3),
+        deviceBadgeBg = Color(0xFFEEF2F8),
+        deviceBadgeText = Color(0xFF6B7280),
+        deviceSwitchBg = Color(0xFFEEF1F6),
+        deviceSwitchActiveBg = Color(0xFFFFFFFF),
+        deviceSwitchActiveText = Color(0xFF111827),
+        deviceSwitchInactiveText = Color(0xFF7E8390),
+        deviceProfilePillBg = Color(0xFFEEF1F6),
         bubbleGray = Color(0xFFE9EBEE),
         sessionActiveGray = Color(0xFFC9CFD8),
         bubbleBlue = Color(0xFFDCEBFE),
@@ -62,6 +128,40 @@ internal object DshTheme {
     val DarkPalette = Palette(
         isLight = false,
         bgBlack = Color(0xFF000000),
+        mainBg = Color(0xFF0B0C0F),
+        sidebarBg = Color(0xFF0F1115),
+        sidebarDivider = Color.White.copy(alpha = 0.07f),
+        sidebarSearchBg = Color(0xFF1A1D24),
+        sidebarSelectedBg = Color(0xFF1A2233),
+        sidebarTextPrimary = Color(0xFFCBD5E1),
+        sidebarTextSelected = Color(0xFFF1F5F9),
+        sidebarTextMuted = Color(0xFF8E95A5),
+        sidebarTextSubtle = Color(0xFF5A6270),
+        sidebarTextMore = Color(0xFF7A8291),
+        sidebarDockBg = Color(0xFF151922),
+        sidebarDockBorder = Color(0xFF262C38),
+        sidebarActionBg = Color(0xFF1D2739),
+        sidebarActionBorder = Color(0xFF2E405F),
+        sidebarActionIcon = Color(0xFFE2ECFF),
+        sidebarPinAccent = Color(0xFFF59E0B),
+        sidebarOnlineDot = Color(0xFF22C55E),
+        // 侧边栏「连接设备」展开页与底部按钮同一深灰 #353638
+        devicePanelBg = Color(0xFF353638),
+        devicePanelGlow = Color(0xFF353638),
+        devicePanelDivider = Color.White.copy(alpha = 0.05f),
+        deviceHeaderText = Color(0xFFF3F5F8),
+        deviceTextPrimary = Color(0xFFE2E6EE),
+        deviceTextMuted = Color(0xFF7E8390),
+        deviceAccent = Color(0xFF4382FF),
+        deviceStatusOnline = Color(0xFF22C55E),
+        deviceStatusOffline = Color(0xFF7E8390),
+        deviceBadgeBg = Color(0xFF262A33),
+        deviceBadgeText = Color(0xFFA7AFBF),
+        deviceSwitchBg = Color(0xFF1C1E24),
+        deviceSwitchActiveBg = Color(0xFF2D313C),
+        deviceSwitchActiveText = Color(0xFFFFFFFF),
+        deviceSwitchInactiveText = Color(0xFF7E8390),
+        deviceProfilePillBg = Color(0xFF1C1E24),
         bubbleGray = Color(0xFF202024),
         sessionActiveGray = Color(0xFF2C2C31),
         bubbleBlue = Color(0xFF12304F),
@@ -195,6 +295,39 @@ internal object DshTheme {
 }
 
 internal val BgBlack: Color get() = DshTheme.palette.bgBlack
+internal val MainBg: Color get() = DshTheme.palette.mainBg
+internal val SidebarBg: Color get() = DshTheme.palette.sidebarBg
+internal val SidebarDivider: Color get() = DshTheme.palette.sidebarDivider
+internal val SidebarSearchBg: Color get() = DshTheme.palette.sidebarSearchBg
+internal val SidebarSelectedBg: Color get() = DshTheme.palette.sidebarSelectedBg
+internal val SidebarTextPrimary: Color get() = DshTheme.palette.sidebarTextPrimary
+internal val SidebarTextSelected: Color get() = DshTheme.palette.sidebarTextSelected
+internal val SidebarTextMuted: Color get() = DshTheme.palette.sidebarTextMuted
+internal val SidebarTextSubtle: Color get() = DshTheme.palette.sidebarTextSubtle
+internal val SidebarTextMore: Color get() = DshTheme.palette.sidebarTextMore
+internal val SidebarDockBg: Color get() = DshTheme.palette.sidebarDockBg
+internal val SidebarDockBorder: Color get() = DshTheme.palette.sidebarDockBorder
+internal val SidebarActionBg: Color get() = DshTheme.palette.sidebarActionBg
+internal val SidebarActionBorder: Color get() = DshTheme.palette.sidebarActionBorder
+internal val SidebarActionIcon: Color get() = DshTheme.palette.sidebarActionIcon
+internal val SidebarPinAccent: Color get() = DshTheme.palette.sidebarPinAccent
+internal val SidebarOnlineDot: Color get() = DshTheme.palette.sidebarOnlineDot
+internal val DevicePanelBg: Color get() = DshTheme.palette.devicePanelBg
+internal val DevicePanelGlow: Color get() = DshTheme.palette.devicePanelGlow
+internal val DevicePanelDivider: Color get() = DshTheme.palette.devicePanelDivider
+internal val DeviceHeaderText: Color get() = DshTheme.palette.deviceHeaderText
+internal val DeviceTextPrimary: Color get() = DshTheme.palette.deviceTextPrimary
+internal val DeviceTextMuted: Color get() = DshTheme.palette.deviceTextMuted
+internal val DeviceAccent: Color get() = DshTheme.palette.deviceAccent
+internal val DeviceStatusOnline: Color get() = DshTheme.palette.deviceStatusOnline
+internal val DeviceStatusOffline: Color get() = DshTheme.palette.deviceStatusOffline
+internal val DeviceBadgeBg: Color get() = DshTheme.palette.deviceBadgeBg
+internal val DeviceBadgeText: Color get() = DshTheme.palette.deviceBadgeText
+internal val DeviceSwitchBg: Color get() = DshTheme.palette.deviceSwitchBg
+internal val DeviceSwitchActiveBg: Color get() = DshTheme.palette.deviceSwitchActiveBg
+internal val DeviceSwitchActiveText: Color get() = DshTheme.palette.deviceSwitchActiveText
+internal val DeviceSwitchInactiveText: Color get() = DshTheme.palette.deviceSwitchInactiveText
+internal val DeviceProfilePillBg: Color get() = DshTheme.palette.deviceProfilePillBg
 internal val BubbleGray: Color get() = DshTheme.palette.bubbleGray
 internal val SessionActiveGray: Color get() = DshTheme.palette.sessionActiveGray
 internal val BubbleBlue: Color get() = DshTheme.palette.bubbleBlue
@@ -202,6 +335,10 @@ internal val TextWhite: Color get() = DshTheme.palette.textWhite
 internal val TextGray: Color get() = DshTheme.palette.textGray
 internal val LinkBlue: Color get() = DshTheme.palette.linkBlue
 internal val SurfaceWhite: Color get() = DshTheme.palette.surfaceWhite
+
+/** 深色模式下侧边栏顶部搜索胶囊与主页面顶栏按钮的统一底色（#353638 深灰）；浅色保持纯白。 */
+internal val TopControlBg: Color
+    get() = if (DshTheme.isLight) SurfaceWhite else Color(0xFF353638)
 internal val BorderLight: Color get() = DshTheme.palette.borderLight
 internal val PreviewGray: Color get() = DshTheme.palette.previewGray
 internal val ChipBg: Color get() = DshTheme.palette.chipBg

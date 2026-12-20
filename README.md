@@ -8,7 +8,7 @@
 面向 AI Agent 编排与人机协同的开源原生 Android 客户端——集 <strong>E2EE v2 零信任加密中继</strong>、<strong>手机端内置 BOT 虚拟浏览器（MCP）</strong>、<strong>PC 端可交互 BOT 虚拟屏</strong>、<strong>多 BOT 群聊调度</strong>、<strong>零暴露 SSH 隧道</strong>与<strong>本机自托管 DSH</strong> 于一身。</p>
 
 <p>
-  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/version-1.2.9-2563EB?style=flat-square" alt="Version" /></a>
+  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/version-1.1.1-2563EB?style=flat-square" alt="Version" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.20-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
@@ -248,7 +248,7 @@ app/src/main/java/com/dsh/remote/
 
 ### 直接安装发行版
 
-前往 [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) 下载最新单一发行安装包 `QuayBot-1.2.9.apk`（无混淆完整包，支持应用内后续自动检测与更新）。
+前往 [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) 下载最新单一发行安装包 `QuayBot-1.1.1.apk`（无混淆完整包，支持应用内后续自动检测与更新）。
 
 ### 源码构建
 
@@ -262,7 +262,7 @@ echo "sdk.dir=$HOME/android-sdk" > local.properties
 # 运行单元测试
 ./gradlew :app:testDebugUnitTest
 
-# 构建统一发行版 APK（无混淆）-> dist/QuayBot-1.2.9.apk
+# 构建统一发行版 APK（无混淆）-> dist/QuayBot-1.1.1.apk
 ./gradlew :app:assembleRelease
 ```
 

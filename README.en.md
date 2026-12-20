@@ -8,7 +8,7 @@
 An open-source native Android client for AI agent orchestration and human-in-the-loop collaboration—combining <strong>E2EE v2 zero-trust encrypted relays</strong>, an <strong>on-device BOT virtual browser (MCP)</strong>, <strong>interactive PC BOT virtual screens</strong>, <strong>multi-BOT group chat orchestration</strong>, <strong>zero-exposure SSH tunnels</strong>, and <strong>local self-hosted DSH</strong>.</p>
 
 <p>
-  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/version-1.2.9-2563EB?style=flat-square" alt="Version" /></a>
+  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/version-1.1.1-2563EB?style=flat-square" alt="Version" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.20-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
@@ -225,7 +225,7 @@ app/src/main/java/com/dsh/remote/
 
 ### Download Prebuilt Release
 
-Download the single unified release APK `QuayBot-1.2.9.apk` (unobfuscated full build with built-in update checks) from [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases).
+Download the single unified release APK `QuayBot-1.1.1.apk` (unobfuscated full build with built-in update checks) from [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases).
 
 ### Build from Source
 
@@ -239,7 +239,7 @@ echo "sdk.dir=$HOME/android-sdk" > local.properties
 # Run unit tests
 ./gradlew :app:testDebugUnitTest
 
-# Build unified release APK -> dist/QuayBot-1.2.9.apk
+# Build unified release APK -> dist/QuayBot-1.1.1.apk
 ./gradlew :app:assembleRelease
 ```
 

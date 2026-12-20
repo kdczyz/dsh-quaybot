@@ -70,12 +70,6 @@ class QuayRemoteClient(
         return QuayRemoteModels.parseLoginResponse(raw, cookie)
     }
 
-    /** GitHub 回调页展示的 6 位授权码 → 换取登录会话（深链失败时手动回填）。 */
-    suspend fun consumeOAuthCode(code: String): QuayRemoteModels.LoginResult {
-        val (_, raw, cookie) = appPost("/api/auth/app-consume-oauth-ticket", buildJson("code" to code.trim()))
-        return QuayRemoteModels.parseLoginResponse(raw, cookie)
-    }
-
     /** GitHub 授权 URL（系统浏览器打开）。app=1 让回调走 App 深链。 */
     fun githubAuthUrl(): String = "${QuayRemoteModels.normalizeBaseUrl(baseUrl)}/api/auth/github/start?app=1"
 

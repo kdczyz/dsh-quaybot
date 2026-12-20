@@ -4010,4 +4010,3 @@ private fun PluginDetailSubpage(
         }
     }
 }
-

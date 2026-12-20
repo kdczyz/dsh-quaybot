@@ -785,9 +785,6 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
                     accountPanelExpanded = false
                     editingEntry = vm.registry.entries.getOrNull(index)
                 }
-                override fun onAccountShowQr(index: Int) {
-                    accountPanelExpanded = false
-                }
                 override fun onAccountLogin() {
                     accountPanelExpanded = false
                     showQuayRemote = true
@@ -1584,9 +1581,6 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             override fun onAccountEdit(index: Int) {
                 accountPanelExpanded = false
                 editingEntry = vm.registry.entries.getOrNull(index)
-            }
-            override fun onAccountShowQr(index: Int) {
-                accountPanelExpanded = false
             }
             override fun onAccountLogin() {
                 accountPanelExpanded = false
