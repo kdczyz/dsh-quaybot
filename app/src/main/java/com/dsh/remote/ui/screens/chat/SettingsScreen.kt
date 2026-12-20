@@ -186,8 +186,8 @@ data class DshSettingsUiState(
     val cacheEnabled: Boolean = true,
     val cacheUsageText: String = "",
     val startupSessionMode: String = "new",
-    /** 连接策略："auto"（自动：同域网→中继降级熔断）/ "relay"（中继连接，默认）/ "lan"（同域网连接）。 */
-    val connectionMode: String = "relay",
+    /** 统一使用自动四级选路策略（LAN → P2P (WebRTC) → TURN → Relay）。 */
+    val connectionMode: String = "auto",
     val activeRouteLabel: String = "",
     val appVersion: String = "0.2.2-rc.1",
     /** DSH 引擎检查更新状态：idle / checking / upToDate / available / error。 */
@@ -276,7 +276,6 @@ internal fun SettingsScreen(
     onUpdateStartupSessionMode: (String) -> Unit = {},
     onToggleLanBridge: (Boolean) -> Unit = {},
     lanBridgeEnabled: Boolean = false,
-    onUpdateConnectionMode: (String) -> Unit = {},
     /** QuayRemote 中继服务根地址（自托管）：传入则显示可编辑输入框。 */
     quayBaseUrl: String? = null,
     onQuayBaseUrlChange: ((String) -> Unit)? = null,
@@ -972,7 +971,7 @@ internal fun SettingsScreen(
                             SearchSettingEntry("账号信息", "登录状态、用户名与余额", Icons.Filled.Person, iconBlueBg, iconBlueTint, "账号 余额 登录 钱包") {
                                 currentPage = SettingsPage.ACCOUNT
                             },
-                            SearchSettingEntry("引擎与连接", "连接设置、自动/中继/同域网、网关状态与更新", Icons.Filled.Storage, iconSlateBg, iconSlateTint, "引擎 网关 连接设置 自动 中继 同域网 局域网 降级 熔断 直连 配置文件 同步 更新 重启 版本") {
+                            SearchSettingEntry("引擎与连接", "自动四级选路、网关状态、多域名中继与更新", Icons.Filled.Storage, iconSlateBg, iconSlateTint, "引擎 网关 连接策略 自动 同域网 局域网 webrtc p2p turn 中继 降级 熔断 直连 配置文件 同步 更新 重启 版本") {
                                 currentPage = SettingsPage.ENGINE
                             },
                             SearchSettingEntry("手机通知", "任务完成、中断、报错、审批与提问提醒", Icons.Filled.Notifications, iconAmberBg, iconAmberTint, "通知 推送 提醒 审批 提问 报错 中断 完成 后台 保活") {
@@ -2167,24 +2166,9 @@ internal fun SettingsScreen(
                 // ==================== 二级页：引擎与连接 ====================
                 SettingsPage.ENGINE -> {
                     item(key = "sub-eng-route") {
-                        SettingsCard(title = "连接设置") {
-                            val modeSubtitle = when (dsh.connectionMode) {
-                                "auto" -> "优先尝试同域网直连；探测失败或 45s 内重连 ≥2 次自动熔断降级至中继连接（默认新装/升级仍为中继连接）"
-                                "lan" -> "强制使用同域网直连，不自动降级到中继；需与宿主机处于同一局域网"
-                                else -> "始终使用中继连接（新装与旧包升级默认项，稳定优先，不探测局域网）"
-                            }
-                            SettingSegmentRow(
-                                title = "连接方式",
-                                subtitle = modeSubtitle,
-                                options = listOf(
-                                    "auto" to "自动",
-                                    "relay" to "中继连接",
-                                    "lan" to "同域网连接",
-                                ),
-                                selectedId = dsh.connectionMode,
-                                enabled = true,
-                                onSelect = onUpdateConnectionMode,
-                            )
+                        SettingsCard(title = "连接策略") {
+                            InfoKVRow("连接模式", "自动（LAN → P2P → TURN → Relay）")
+                            InfoKVRow("备用中继池", "9 个 HTTPS 域名自动竞速故障转移")
                             if (dsh.connected && dsh.activeRouteLabel.isNotBlank()) {
                                 HorizontalDivider(Modifier.padding(vertical = 10.dp), color = BorderLight.copy(alpha = 0.6f))
                                 InfoKVRow("当前链路", dsh.activeRouteLabel)

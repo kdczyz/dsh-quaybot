@@ -3150,7 +3150,6 @@ private fun EmbeddedSidebarSettings(
         onUpdateStartupSessionMode = { vm.updateStartupSessionMode(it) },
         onToggleLanBridge = { vm.updateLanBridgeEnabled(it) },
         lanBridgeEnabled = vm.lanBridgeEnabled,
-        onUpdateConnectionMode = { vm.updateConnectionMode(it) },
         quayBaseUrl = vm.getQuayBaseUrl(),
         onQuayBaseUrlChange = { vm.setQuayBaseUrl(it) },
         onToggleLocalDshPowerSave = { vm.updateLocalDshPowerSave(it) },

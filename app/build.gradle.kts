@@ -186,6 +186,9 @@ dependencies {
     // OkHttp for HTTP + WebSocket with cookie jar
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // WebRTC P2P / TURN DataChannel (cross-NAT direct transport, falls back to 3-lane Relay)
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
+
     // JSON
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")

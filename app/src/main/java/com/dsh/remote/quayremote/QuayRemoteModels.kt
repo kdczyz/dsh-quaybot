@@ -20,6 +20,17 @@ import kotlinx.serialization.json.jsonPrimitive
 object QuayRemoteModels {
 
     const val DEFAULT_BASE_URL = "https://quaybot.cc.cd"
+    val BACKUP_BASE_URLS: List<String> = listOf(
+        "https://quay.us.ci",
+        "https://quay.bot.cd",
+        "https://quay.new.tg",
+        "https://quay.ccwu.cc",
+        "https://quay.kz.ci",
+        "https://quay.xyz.ci",
+        "https://quay.pc.ci",
+        "https://quay.nl0.net",
+    )
+    val ALL_BASE_URLS: List<String> = listOf(DEFAULT_BASE_URL) + BACKUP_BASE_URLS
     const val SESSION_COOKIE_NAME = "dsh_hub_user"
 
     /** 会话 Cookie 名（兼容中转网关可能使用的别名）。 */
@@ -65,6 +76,38 @@ object QuayRemoteModels {
         /** App 连接用的设备入口：中转根 URL + hostId（`<账号>/remoteN`）。 */
         val entryPath: String get() = "/$hostId"
     }
+
+    /** `GET /api/v1/routing/hosts/{hostId}` 动态网关发现响应。 */
+    @Serializable
+    data class RoutingHostResponse(
+        val ok: Boolean = false,
+        val hostId: String = "",
+        val gatewayId: String = "self",
+        val apiUrl: String = "",
+        val wsUrl: String = "",
+        val fallbacks: List<String> = emptyList(),
+        val turnAvailable: Boolean = false,
+        val ttlMs: Long = 300_000L,
+    )
+
+    /** `GET /api/v1/turn/credentials` 中的 ICE 服务器配置。 */
+    @Serializable
+    data class IceServerConfig(
+        val urls: List<String> = emptyList(),
+        val username: String = "",
+        val credential: String = "",
+    )
+
+    /** `GET /api/v1/turn/credentials` 短期 TURN 凭证响应。 */
+    @Serializable
+    data class TurnCredentialsResponse(
+        val ok: Boolean = false,
+        val username: String = "",
+        val credential: String = "",
+        val ttlSeconds: Int = 300,
+        val expiresAt: Long = 0L,
+        val iceServers: List<IceServerConfig> = emptyList(),
+    )
 
     /** 简单成败结果（发验证码等）。 */
     data class SimpleResult(val ok: Boolean, val error: String? = null)

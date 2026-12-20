@@ -40,6 +40,11 @@ class E2eSession(
      * 避免重连与 HTTP 401 续绑死循环。
      */
     private val credentialRefresher: (() -> E2eCredential?)? = null,
+    /**
+     * 可选的远端设备身份固定（Pinning）校验器。
+     * 返回 null 表示信任；返回非空错误文案时立即拒绝握手绑定（PEER_IDENTITY_MISMATCH / DEVICE_REVOKED）。
+     */
+    private val identityPinVerifier: ((tunnelId: String?, fingerprint: String?, spk: String, kid: String) -> String?)? = null,
 ) {
     sealed class E2eCredential {
         data class Psk(val psk: String) : E2eCredential()
@@ -274,6 +279,9 @@ class E2eSession(
         val tunnelId = challenge["tunnelId"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
         val strict = challenge["e2eStrict"]?.jsonPrimitive?.booleanOrNull ?: false
         val fingerprint = challenge["fingerprint"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+        identityPinVerifier?.invoke(tunnelId, fingerprint, spk, kid)?.let { pinError ->
+            return BindResult.AuthRejected(pinError)
+        }
         serverStrictMode = strict
         lastTunnelId = tunnelId
         lastFingerprint = fingerprint

@@ -94,12 +94,12 @@ class EndpointSelectorTest {
     }
 
     @Test
-    fun `connection mode defaults to relay on fresh install and upgrade`() {
-        assertEquals(EndpointSelector.ConnectionMode.RELAY, EndpointSelector.ConnectionMode.fromPref(null))
-        assertEquals(EndpointSelector.ConnectionMode.RELAY, EndpointSelector.ConnectionMode.fromPref(""))
-        assertEquals(EndpointSelector.ConnectionMode.RELAY, EndpointSelector.ConnectionMode.fromPref("unknown"))
-        assertEquals(EndpointSelector.ConnectionMode.RELAY, EndpointSelector.ConnectionMode.fromPref("relay"))
+    fun `connection mode always defaults to auto on fresh install and upgrade`() {
+        assertEquals(EndpointSelector.ConnectionMode.AUTO, EndpointSelector.ConnectionMode.fromPref(null))
+        assertEquals(EndpointSelector.ConnectionMode.AUTO, EndpointSelector.ConnectionMode.fromPref(""))
+        assertEquals(EndpointSelector.ConnectionMode.AUTO, EndpointSelector.ConnectionMode.fromPref("unknown"))
+        assertEquals(EndpointSelector.ConnectionMode.AUTO, EndpointSelector.ConnectionMode.fromPref("relay"))
         assertEquals(EndpointSelector.ConnectionMode.AUTO, EndpointSelector.ConnectionMode.fromPref("auto"))
-        assertEquals(EndpointSelector.ConnectionMode.LAN, EndpointSelector.ConnectionMode.fromPref("lan"))
+        assertEquals(EndpointSelector.ConnectionMode.AUTO, EndpointSelector.ConnectionMode.fromPref("lan"))
     }
 }

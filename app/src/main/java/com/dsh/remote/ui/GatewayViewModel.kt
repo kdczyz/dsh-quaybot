@@ -432,33 +432,27 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 用户选择的连接方式：自动（同域网优先 + 熔断降级中继）/ 中继连接（默认）/ 同域网连接。 */
-    internal var connectionMode by mutableStateOf(
-        com.dsh.remote.net.EndpointSelector.ConnectionMode.fromPref(
-            prefs.getString(com.dsh.remote.net.EndpointSelector.ConnectionMode.PREF_KEY, null),
-        ),
-    )
+    /** 统一使用自动四级选路策略（LAN → P2P → TURN → Relay）；新装与旧包升级均不锚定中继。 */
+    internal var connectionMode by mutableStateOf(com.dsh.remote.net.EndpointSelector.ConnectionMode.AUTO)
         private set
 
-    /** 切换连接方式；若当前正连接远程网关则立即按新策略重连生效。 */
-    fun updateConnectionMode(rawMode: String) {
-        val next = com.dsh.remote.net.EndpointSelector.ConnectionMode.fromPref(rawMode)
-        val changed = next != connectionMode
-        connectionMode = next
-        prefs.edit()
-            .putString(com.dsh.remote.net.EndpointSelector.ConnectionMode.PREF_KEY, next.prefValue)
-            .apply()
-        lanCooldownUntilMs.clear()
-        if (!changed) return
-        val target = _lastEntry?.takeIf { it.accountHostId.isNotBlank() }
-        if (target != null && (activeLive != null || inChat)) {
-            closeActiveOnly()
-            connectAndChat(target, freshSession = false)
-            actionMessage = "已切换为「${next.label}」，正在重新连接…"
-        } else {
-            actionMessage = "连接方式已设为「${next.label}」"
+    init {
+        if (prefs.getString(com.dsh.remote.net.EndpointSelector.ConnectionMode.PREF_KEY, null) !=
+            com.dsh.remote.net.EndpointSelector.ConnectionMode.AUTO.prefValue
+        ) {
+            prefs.edit()
+                .putString(
+                    com.dsh.remote.net.EndpointSelector.ConnectionMode.PREF_KEY,
+                    com.dsh.remote.net.EndpointSelector.ConnectionMode.AUTO.prefValue,
+                )
+                .apply()
         }
-        actionUndo = null
+    }
+
+    /** 兼容旧调用点：连接方式已固定为自动四级选路。 */
+    fun updateConnectionMode(@Suppress("UNUSED_PARAMETER") rawMode: String) {
+        connectionMode = com.dsh.remote.net.EndpointSelector.ConnectionMode.AUTO
+        lanCooldownUntilMs.clear()
     }
 
     /** 当前活跃连接路由标签（如 "局域网直连 · 4ms" / "中继"），供 UI 与诊断日志展示。 */
@@ -477,66 +471,83 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 同账号连接路由解析：
-     * - [ConnectionMode.RELAY]（默认）：直接走中继，不探测局域网；
-     * - [ConnectionMode.AUTO]：优先探测同域网直连（≤1.4s，强校验 hostId/fingerprint），冷却中/超时/失败自动回退中继；
-     * - [ConnectionMode.LAN]：仅探测同域网直连，不应用自动冷却且不自动回退中继。
+     * 同账号自动四级连接路由解析（LAN → P2P (WebRTC) → TURN → Relay）：
+     * 1. 若处于 Wi-Fi/以太网且未命中 120s LAN 黑洞冷却，优先探测同域网直连（强校验 hostId/fingerprint）；
+     * 2. 同域网不可用时按 9 域名池自动选出最快可达中继入口；
+     * 3. 完整打印四级传输计划便于诊断（WebRTC/TURN 在服务端启用后按信令协商接入）。
      */
     private suspend fun resolveConnectionRoute(
         entry: GatewayEntry,
         relayUrl: String,
-        mode: com.dsh.remote.net.EndpointSelector.ConnectionMode = connectionMode,
+        @Suppress("UNUSED_PARAMETER") mode: com.dsh.remote.net.EndpointSelector.ConnectionMode = com.dsh.remote.net.EndpointSelector.ConnectionMode.AUTO,
     ): com.dsh.remote.net.EndpointSelector.Selection {
-        if (mode == com.dsh.remote.net.EndpointSelector.ConnectionMode.RELAY) {
+        val plan = com.dsh.remote.net.EndpointSelector.buildTransportPlan(
+            lanAvailable = true,
+            hasLanCandidates = true,
+            webrtcEnabled = true,
+            forceRelay = false,
+            turnAvailable = false,
+            relayFallbacks = com.dsh.remote.quayremote.QuayRemoteModels.ALL_BASE_URLS,
+        )
+        android.util.Log.i("DshVM", "Auto transport plan: ${plan.tiers.joinToString(" -> ")} (relays=${plan.relayFallbacks.size})")
+
+        suspend fun pickRelay(reason: String): com.dsh.remote.net.EndpointSelector.Selection {
+            val relayUri = runCatching { android.net.Uri.parse(relayUrl) }.getOrNull()
+            val preferredOrigin = if (relayUri != null && !relayUri.scheme.isNullOrBlank() && !relayUri.host.isNullOrBlank()) {
+                val portPart = if (relayUri.port > 0) ":${relayUri.port}" else ""
+                "${relayUri.scheme}://${relayUri.host}$portPart"
+            } else {
+                com.dsh.remote.quayremote.QuayRemoteModels.DEFAULT_BASE_URL
+            }
+            val best = com.dsh.remote.net.EndpointSelector.selectReachableRelay(
+                candidates = com.dsh.remote.quayremote.QuayRemoteModels.ALL_BASE_URLS,
+                preferred = preferredOrigin,
+                totalTimeoutMs = 3_000L,
+            )
+            val resolvedUrl = if (relayUri != null && !relayUri.encodedPath.isNullOrBlank() && best.baseUrl != preferredOrigin) {
+                "${best.baseUrl.trimEnd('/')}${relayUri.encodedPath}"
+            } else {
+                relayUrl
+            }
+            val relayReason = if (best.baseUrl != preferredOrigin) "$reason+relay-failover(${best.baseUrl})" else reason
             return com.dsh.remote.net.EndpointSelector.Selection(
                 com.dsh.remote.net.EndpointSelector.Route.RELAY,
-                relayUrl,
-                reason = "manual-relay",
+                resolvedUrl,
+                rttMs = best.rttMs,
+                reason = relayReason,
             )
         }
-        if (mode == com.dsh.remote.net.EndpointSelector.ConnectionMode.AUTO) {
-            val cooldownUntil = lanCooldownUntilMs[entry.id] ?: 0L
-            if (System.currentTimeMillis() < cooldownUntil) {
-                return com.dsh.remote.net.EndpointSelector.Selection(
-                    com.dsh.remote.net.EndpointSelector.Route.RELAY,
-                    relayUrl,
-                    reason = "lan-blackhole-cooldown",
-                )
-            }
+
+        val cooldownUntil = lanCooldownUntilMs[entry.id] ?: 0L
+        if (System.currentTimeMillis() < cooldownUntil) {
+            return pickRelay("lan-blackhole-cooldown")
         }
         val lanInfo = com.dsh.remote.net.EndpointSelector.inspectLanNetwork(getApplication())
         if (!lanInfo.available) {
-            return com.dsh.remote.net.EndpointSelector.Selection(
-                com.dsh.remote.net.EndpointSelector.Route.RELAY,
-                relayUrl,
-                reason = "non-lan-network",
-            )
+            return pickRelay("non-lan-network")
         }
         val session = com.dsh.remote.quayremote.QuayRemoteAccountStore(getApplication()).load()
         if (!session.isLoggedIn || session.sessionCookie.isBlank()) {
-            return com.dsh.remote.net.EndpointSelector.Selection(
-                com.dsh.remote.net.EndpointSelector.Route.RELAY,
-                relayUrl,
-                reason = "no-account-session",
-            )
+            return pickRelay("no-account-session")
         }
         val hostsRes = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
             com.dsh.remote.quayremote.QuayRemoteClient(session.baseUrl).fetchHosts(session.sessionCookie)
         }
         val target = hostsRes?.takeIf { it.ok }?.hosts?.firstOrNull { h ->
             h.hostId.equals(entry.accountHostId, ignoreCase = true)
-        } ?: return com.dsh.remote.net.EndpointSelector.Selection(
-            com.dsh.remote.net.EndpointSelector.Route.RELAY,
-            relayUrl,
-            reason = "no-lan-candidates",
-        )
-        return com.dsh.remote.net.EndpointSelector.selectBestEndpoint(
+        } ?: return pickRelay("no-lan-candidates")
+        val selected = com.dsh.remote.net.EndpointSelector.selectBestEndpoint(
             host = target,
             relayUrl = relayUrl,
             isLanTransportAvailable = true,
             localPrefixes = lanInfo.prefixes,
             socketFactory = lanInfo.socketFactory,
         )
+        return if (selected.route == com.dsh.remote.net.EndpointSelector.Route.LAN) {
+            selected
+        } else {
+            pickRelay(selected.reason.ifBlank { "lan-unreachable" })
+        }
     }
 
     /**
@@ -1546,6 +1557,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                 android.util.Log.i("DshVM", "Relay route selected (mode=${modeAtConnect.prefValue}): ${routeSelection.reason}")
                             }
 
+                            val pinStore = com.dsh.remote.net.HostIdentityPinStore.forContext(getApplication())
                             fun buildE2e(targetUrl: String, targetAuthority: String, initialTicket: String): E2eSession =
                                 E2eSession(
                                     rawBaseUrl = targetUrl,
@@ -1561,22 +1573,46 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                             null
                                         }
                                     },
+                                    identityPinVerifier = { tunnelId, fingerprint, spk, kid ->
+                                        val deviceId = currentEntry.accountHostId.ifBlank { tunnelId.orEmpty() }
+                                        if (deviceId.isBlank()) {
+                                            null
+                                        } else {
+                                            when (val res = pinStore.verifyOrPin(deviceId, fingerprint.orEmpty(), spk, kid)) {
+                                                is com.dsh.remote.net.HostIdentityPinStore.PinResult.Trusted -> null
+                                                is com.dsh.remote.net.HostIdentityPinStore.PinResult.Mismatch -> res.reason
+                                                is com.dsh.remote.net.HostIdentityPinStore.PinResult.Revoked -> res.reason
+                                                is com.dsh.remote.net.HostIdentityPinStore.PinResult.Invalid -> null
+                                            }
+                                        }
+                                    },
                                 )
 
                             var activeE2e = buildE2e(cleanUrl, authority, ticket)
                             var bindRes = activeE2e.ensureBound()
-                            if (modeAtConnect == com.dsh.remote.net.EndpointSelector.ConnectionMode.AUTO &&
-                                routeSelection.route == com.dsh.remote.net.EndpointSelector.Route.LAN &&
+                            if (routeSelection.route == com.dsh.remote.net.EndpointSelector.Route.LAN &&
                                 bindRes !is E2eSession.BindResult.Success &&
                                 bindRes !is E2eSession.BindResult.AuthRejected
                             ) {
-                                android.util.Log.w("DshVM", "LAN E2EE bind failed ($bindRes), falling back to relay: $relayUrl")
+                                android.util.Log.w("DshVM", "LAN E2EE bind failed ($bindRes), falling back to multi-domain relay: $relayUrl")
+                                val relayBest = com.dsh.remote.net.EndpointSelector.selectReachableRelay(
+                                    candidates = com.dsh.remote.quayremote.QuayRemoteModels.ALL_BASE_URLS,
+                                    preferred = com.dsh.remote.quayremote.QuayRemoteModels.DEFAULT_BASE_URL,
+                                    totalTimeoutMs = 3_000L,
+                                )
+                                val parsedRelay = runCatching { android.net.Uri.parse(relayUrl) }.getOrNull()
+                                val fallbackUrl = if (parsedRelay != null && !parsedRelay.encodedPath.isNullOrBlank()) {
+                                    "${relayBest.baseUrl.trimEnd('/')}${parsedRelay.encodedPath}"
+                                } else {
+                                    relayUrl
+                                }
                                 routeSelection = com.dsh.remote.net.EndpointSelector.Selection(
                                     com.dsh.remote.net.EndpointSelector.Route.RELAY,
-                                    relayUrl,
+                                    fallbackUrl,
+                                    rttMs = relayBest.rttMs,
                                     reason = "lan-bind-failed",
                                 )
-                                cleanUrl = relayUrl
+                                cleanUrl = fallbackUrl
                                 authority = gatewayAuthority(cleanUrl)
                                 activeE2e = buildE2e(cleanUrl, authority, ticket)
                                 bindRes = activeE2e.ensureBound()

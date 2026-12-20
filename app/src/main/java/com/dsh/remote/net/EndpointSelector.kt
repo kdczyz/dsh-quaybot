@@ -32,11 +32,73 @@ internal object EndpointSelector {
 
     enum class Route { LAN, RELAY }
 
+    /** 四级传输路径优先级模型：LAN → P2P (WebRTC) → TURN → Relay。 */
+    enum class TransportTier { LAN, P2P, TURN, RELAY }
+
+    data class TransportPlan(val tiers: List<TransportTier>, val relayFallbacks: List<String>)
+
+    fun buildTransportPlan(
+        lanAvailable: Boolean,
+        hasLanCandidates: Boolean,
+        webrtcEnabled: Boolean = true,
+        forceRelay: Boolean = false,
+        turnAvailable: Boolean = false,
+        relayFallbacks: List<String> = QuayRemoteModels.ALL_BASE_URLS,
+    ): TransportPlan {
+        val tiers = mutableListOf<TransportTier>()
+        if (!forceRelay && lanAvailable && hasLanCandidates) tiers += TransportTier.LAN
+        if (!forceRelay && webrtcEnabled) {
+            tiers += TransportTier.P2P
+            if (turnAvailable) tiers += TransportTier.TURN
+        }
+        tiers += TransportTier.RELAY
+        return TransportPlan(tiers = tiers, relayFallbacks = relayFallbacks)
+    }
+
+    /** 并发探测多中继域名 `/healthz`，首选健康直接返回，否则按最快 RTT 故障转移。 */
+    suspend fun selectReachableRelay(
+        candidates: List<String> = QuayRemoteModels.ALL_BASE_URLS,
+        preferred: String = QuayRemoteModels.DEFAULT_BASE_URL,
+        totalTimeoutMs: Long = 3_000L,
+    ): Selection {
+        val ordered = (listOf(preferred) + candidates)
+            .map { it.trim().trimEnd('/') }
+            .filter { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+            .distinct()
+        if (ordered.isEmpty()) {
+            return Selection(Route.RELAY, QuayRemoteModels.DEFAULT_BASE_URL, reason = "no-candidates")
+        }
+        val client = buildProbeClient(
+            connectTimeoutMs = 1_500L,
+            readTimeoutMs = 1_500L,
+            callTimeoutMs = 2_000L,
+            socketFactory = null,
+        )
+        suspend fun probe(baseUrl: String): Selection? = runCatching {
+            val started = System.currentTimeMillis()
+            val req = Request.Builder().url("$baseUrl/healthz").get().header("Cache-Control", "no-store").build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                Selection(Route.RELAY, baseUrl, rttMs = (System.currentTimeMillis() - started).coerceAtLeast(0L), reason = "health-ok")
+            }
+        }.getOrNull()
+
+        return withTimeoutOrNull(totalTimeoutMs) {
+            coroutineScope {
+                probe(ordered.first())?.let { return@coroutineScope it.copy(reason = "primary-ok") }
+                val hits = ordered.drop(1).map { url -> async(Dispatchers.IO) { probe(url) } }
+                    .awaitAll()
+                    .filterNotNull()
+                    .sortedBy { it.rttMs }
+                hits.firstOrNull()?.copy(reason = "fallback-ok")
+                    ?: Selection(Route.RELAY, ordered.first(), reason = "all-probes-failed")
+            }
+        } ?: Selection(Route.RELAY, ordered.first(), reason = "probe-timeout")
+    }
+
     /**
-     * 用户可配置的连接方式策略：
-     * - [AUTO]：优先探测同域网直连，异常/黑洞自动熔断降级至中继；
-     * - [RELAY]：强制中继连接（新装与旧包升级默认项，不探测局域网）；
-     * - [LAN]：强制同域网直连（不自动降级回中继）。
+     * 连接策略已统一为自动四级选路（LAN → P2P (WebRTC) → TURN → Relay）。
+     * 旧包升级与新包安装一律解析为 [AUTO]，不再锚定单一中继连接。
      */
     enum class ConnectionMode(val prefValue: String, val label: String) {
         AUTO("auto", "自动"),
@@ -46,12 +108,8 @@ internal object EndpointSelector {
         companion object {
             const val PREF_KEY = "connection_route_mode_v1"
 
-            fun fromPref(raw: String?): ConnectionMode = when (raw?.trim()?.lowercase()) {
-                "auto" -> AUTO
-                "lan" -> LAN
-                "relay", null, "" -> RELAY
-                else -> RELAY
-            }
+            @Suppress("UNUSED_PARAMETER")
+            fun fromPref(raw: String?): ConnectionMode = AUTO
         }
     }
 
