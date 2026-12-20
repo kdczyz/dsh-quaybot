@@ -292,11 +292,6 @@ class E2eWebSocket(
         val obj = runCatching {
             json.parseToJsonElement(String(plaintext, Charsets.UTF_8)).jsonObject
         }.getOrNull() ?: return
-        (obj["renew"] as? JsonObject)?.let { renew ->
-            val psk = renew["psk"]?.jsonPrimitive?.content
-            val kid = renew["kid"]?.jsonPrimitive?.content
-            if (!psk.isNullOrBlank()) e2eSession.applyRenewal(psk, kid)
-        }
         when (obj["t"]?.jsonPrimitive?.content) {
             "pong" -> {
                 val upstreamAlive = obj["upstream"]?.jsonPrimitive?.booleanOrNull

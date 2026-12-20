@@ -1970,9 +1970,9 @@ private fun LiquidAccountDock(
                                 Text(
                                     text = account.subtitle.ifBlank {
                                         when (account.kind) {
-                                            ConnectionKind.SSH -> "SSH 连接"
+                                            ConnectionKind.GATEWAY -> "QuayRemote 持久连接"
                                             ConnectionKind.LOCAL -> "本机自托管 DSH"
-                                            ConnectionKind.GATEWAY -> "网关连接"
+                                            ConnectionKind.SSH -> "旧版连接"
                                         }
                                     },
                                     color = TextGray,
@@ -1982,22 +1982,6 @@ private fun LiquidAccountDock(
                                 )
                             }
                             Spacer(modifier = Modifier.width(4.dp))
-                            if (account.kind == ConnectionKind.GATEWAY) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .clickable(enabled = accountPanelExpanded) { onAccountShowQr(index) },
-                                ) {
-                                    SidebarSvgIcon(
-                                        resId = R.drawable.ic_sb_qr,
-                                        contentDescription = "设备二维码",
-                                        tint = TextGray,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
-                            }
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier

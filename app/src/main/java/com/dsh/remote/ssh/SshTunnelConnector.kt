@@ -30,13 +30,6 @@ class SshTunnelConnector(
     private val forceRestart: Boolean = false,
     /** 接管已有实例：远端那个用别的命令启动的实例也照样复用，不报错、尽量不重启。 */
     private val adopt: Boolean = false,
-    /**
-     * 是否部署局域网分片桥接（默认关闭）。
-     *
-     * 桥接服务监听宿主机 0.0.0.0 并以明文 HTTP 转发 cookie，只应在完全可信的内网显式开启；
-     * 关闭时全部流量走 SSH direct-tcpip 转发。
-     */
-    private val lanBridgeEnabled: Boolean = false,
 ) {
     private var shell: SshSession? = null
     private var forwarder: LocalForwarder? = null
@@ -77,46 +70,6 @@ class SshTunnelConnector(
     /** 是否接管了远端已存在的实例（此时没有 token 来源，只能复用其 cookie/日志）。 */
     @Volatile var attached: Boolean = false
         private set
-
-    /** 局域网直连分片桥接端点（同局域网可达时启用，绕开 SSH/TCP 单连接 40KB 断流）。 */
-    @Volatile var lanBridge: com.dsh.remote.net.LanBridgeEndpoint? = null
-        private set
-
-    private suspend fun setupLanBridge(s: SshSession, host: String, remotePort: Int, onLog: (String) -> Unit) {
-        val prev = lanBridge
-        if (prev != null && prev.targetPort == remotePort &&
-            com.dsh.remote.net.LanMuxSocket.isReachable(prev.baseUrl)
-        ) {
-            return
-        }
-        val res = runCatching {
-            s.run(com.dsh.remote.net.LanMuxSocket.ensureServerScript(), 10_000)
-        }.onFailure {
-            android.util.Log.w("DshLan", "ensureServerScript failed: ${it.message}")
-        }.getOrNull() ?: return
-        val line = res.stdout.lineSequence().firstOrNull { it.startsWith("LAN_BRIDGE=") } ?: run {
-            android.util.Log.w("DshLan", "ensureServerScript no LAN_BRIDGE line: rc=${res.exitCode} out=${res.stdout.take(120)} err=${res.stderr.take(120)}")
-            return
-        }
-        val payload = line.removePrefix("LAN_BRIDGE=").trim()
-        val idx = payload.indexOf(':')
-        if (idx <= 0) {
-            lanBridge = null
-            return
-        }
-        val port = payload.substring(0, idx).toIntOrNull() ?: return
-        val token = payload.substring(idx + 1).trim()
-        if (port <= 0 || token.isEmpty()) return
-        val baseUrl = "http://$host:$port"
-        if (com.dsh.remote.net.LanMuxSocket.isReachable(baseUrl)) {
-            lanBridge = com.dsh.remote.net.LanBridgeEndpoint(baseUrl, token, remotePort)
-            onLog("lan bridge ready: $baseUrl -> 127.0.0.1:$remotePort")
-            android.util.Log.i("DshLan", "lan bridge ready: $baseUrl -> 127.0.0.1:$remotePort")
-        } else {
-            lanBridge = null
-            android.util.Log.i("DshLan", "lan bridge $baseUrl not directly reachable, using ssh forwarder")
-        }
-    }
 
     /**
      * 组装远端启动命令。
@@ -203,7 +156,6 @@ class SshTunnelConnector(
         }
         streamForwarder = sfwd
         onLog("stream tunnel up: 127.0.0.1:${sfwd.port} -> 127.0.0.1:$BOTSCREEN_GATEWAY_PORT")
-        if (lanBridgeEnabled) setupLanBridge(s, host, ep.port, onLog)
         onLog("tunnel up: 127.0.0.1:${fwd.port} -> ${ep.authority} (via ssh $host)")
         fwd.port to ep.port
     }
@@ -331,8 +283,7 @@ class SshTunnelConnector(
                     )
                 }
                 forwarder = fwd
-                if (lanBridgeEnabled) setupLanBridge(s, host, ep.port, onLog)
-                onLog("SSH 重连完成: 127.0.0.1:${fwd.port} -> ${ep.authority}")
+                        onLog("SSH 重连完成: 127.0.0.1:${fwd.port} -> ${ep.authority}")
                 true
             } catch (e: Exception) {
                 suspectDead = true

@@ -271,16 +271,9 @@ internal fun SettingsScreen(
     onToggleCache: (Boolean) -> Unit = {},
     onClearCache: () -> Unit = {},
     onUpdateStartupSessionMode: (String) -> Unit = {},
-    onToggleLanBridge: (Boolean) -> Unit = {},
-    lanBridgeEnabled: Boolean = false,
     /** QuayRemote 中继服务根地址（自托管）：传入则显示可编辑输入框。 */
     quayBaseUrl: String? = null,
     onQuayBaseUrlChange: ((String) -> Unit)? = null,
-    onToggleLocalDshPowerSave: (Boolean) -> Unit = {},
-    localDshPowerSave: Boolean = false,
-    onResetKnownHosts: () -> Unit = {},
-    knownHostsCount: Int = 0,
-    onOpenKeyManager: (() -> Unit)? = null,
     onDiscoverModels: suspend (
         settingsNs: String,
         provider: String?,
@@ -1201,7 +1194,6 @@ internal fun SettingsScreen(
                                     iconTint = iconGreenTint,
                                     title = "权限设置",
                                     trailingText = buildString {
-                                        if (localDshPowerSave) append("省电开 · ")
                                         append("已授 ${devicePermSnapshot.totalGrantedCount}/${devicePermSnapshot.totalCount}")
                                     },
                                     onClick = {
@@ -2243,16 +2235,6 @@ internal fun SettingsScreen(
                             }
                         }
                     }
-                    item(key = "sub-eng-local-power") {
-                        SettingsCard(title = "本机 DSH 后台运行") {
-                            SettingSwitchRow(
-                                title = "省电模式",
-                                subtitle = "默认关闭（退出或划掉 App 时本机 DSH 后台继续运行）；开启后切后台保活，划掉 App 卡片或退出时自动优雅停止本机 DSH 及 PRoot/Node 子进程",
-                                checked = localDshPowerSave,
-                                onCheckedChange = onToggleLocalDshPowerSave,
-                            )
-                        }
-                    }
                 }
 
                 // ==================== 二级页：手机通知 ====================
@@ -2552,8 +2534,6 @@ internal fun SettingsScreen(
                     devicePermissionsSettingsItems(
                         snapshot = devicePermSnapshot,
                         onRefresh = refreshDevicePerms,
-                        localDshPowerSave = localDshPowerSave,
-                        onToggleLocalDshPowerSave = onToggleLocalDshPowerSave,
                     )
                 }
 
@@ -2892,20 +2872,6 @@ internal fun SettingsScreen(
                                 checked = dsh.cacheEnabled,
                                 onCheckedChange = onToggleCache,
                             )
-                            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = BorderLight.copy(alpha = 0.6f))
-                            SettingSwitchRow(
-                                title = "本机 DSH 省电模式",
-                                subtitle = "默认关闭（退出或划掉 App 保持本机 DSH 后台运行）；开启后退出或划掉后台 App 时自动停止本机 DSH",
-                                checked = localDshPowerSave,
-                                onCheckedChange = onToggleLocalDshPowerSave,
-                            )
-                            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = BorderLight.copy(alpha = 0.6f))
-                            SettingSwitchRow(
-                                title = "局域网分片直连（实验）",
-                                subtitle = "绕开单 TCP 40KB 断流；桥接为明文 HTTP 且会转发会话 Cookie，仅限完全可信内网",
-                                checked = lanBridgeEnabled,
-                                onCheckedChange = onToggleLanBridge,
-                            )
                             if (onQuayBaseUrlChange != null) {
                                 HorizontalDivider(Modifier.padding(vertical = 12.dp), color = BorderLight.copy(alpha = 0.6f))
                                 Text("中继服务地址（QuayRemote）", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextWhite)
@@ -2942,24 +2908,6 @@ internal fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.padding(top = 10.dp),
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = ChipBg,
-                                    border = BorderStroke(1.dp, BorderLight),
-                                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onResetKnownHosts),
-                                ) {
-                                    Text(
-                                        if (knownHostsCount > 0) "重置 SSH 主机密钥（$knownHostsCount）" else "重置 SSH 主机密钥",
-                                        fontSize = 13.sp,
-                                        color = TextWhite,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    )
-                                }
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(top = 10.dp),
-                            ) {
                                 if (dsh.cacheUsageText.isNotBlank()) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
@@ -2968,16 +2916,6 @@ internal fun SettingsScreen(
                                         modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClearCache),
                                     ) {
                                         Text("清空本地缓存", fontSize = 13.sp, color = TextWhite, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-                                    }
-                                }
-                                if (onOpenKeyManager != null) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = ChipBg,
-                                        border = BorderStroke(1.dp, BorderLight),
-                                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onOpenKeyManager),
-                                    ) {
-                                        Text("SSH 密钥管理", fontSize = 13.sp, color = TextWhite, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                                     }
                                 }
                             }

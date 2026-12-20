@@ -14,7 +14,6 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dsh.remote.BuildConfig
-import com.dsh.remote.SshKeyStore
 import com.dsh.remote.download.DownloadFormat
 import com.dsh.remote.download.DownloadHistoryStore
 import com.dsh.remote.download.DownloadPhase
@@ -31,9 +30,7 @@ import com.dsh.remote.gateway.BotModeClient
 import com.dsh.remote.gateway.BotModeModelSync
 import com.dsh.remote.gateway.BotModeModels
 import com.dsh.remote.gateway.ConnectionKind
-import com.dsh.remote.gateway.ConnectionTester
 import com.dsh.remote.gateway.VaultClient
-import com.dsh.remote.gateway.detectConnectionKind
 import com.dsh.remote.net.DshRpc
 import com.dsh.remote.gateway.DshAccountSnapshot
 import com.dsh.remote.gateway.DshDeliverables
@@ -53,25 +50,19 @@ import com.dsh.remote.island.DailyUsageTracker
 import com.dsh.remote.island.IslandActionReceiver
 import com.dsh.remote.island.IslandPublisher
 import com.dsh.remote.island.IslandSource
-import com.dsh.remote.gateway.extractFragmentPsk
 import com.dsh.remote.localdsh.LocalDshInstaller
-import com.dsh.remote.localdsh.LocalDshDeployManager
-import com.dsh.remote.localdsh.LocalDshMeta
 import com.dsh.remote.localdsh.LocalDshPrefs
 import com.dsh.remote.localdsh.LocalDshRuntime
 import com.dsh.remote.localdsh.LocalDshService
 import com.dsh.remote.localdsh.LocalDshUpdateCheckResult
 import com.dsh.remote.localdsh.LocalDshUpdateSource
 import com.dsh.remote.net.E2eSession
-import com.dsh.remote.net.GatewayHttpClient
 import com.dsh.remote.net.MemoryCookieJar
 import com.dsh.remote.notify.DshKeepAliveService
 import com.dsh.remote.notify.DshNotificationEvent
 import com.dsh.remote.notify.DshNotificationManager
 import com.dsh.remote.notify.NotificationEventKind
 import com.dsh.remote.notify.NotificationPreferences
-import com.dsh.remote.ssh.KnownHostsStore
-import com.dsh.remote.ssh.SshTunnelConnector
 import com.dsh.remote.store.SecureGatewayStore
 import com.dsh.remote.ui.screens.chat.AttachmentUploadStatus
 import com.dsh.remote.ui.screens.chat.ChatMode
@@ -126,7 +117,6 @@ internal fun parseSavedChatMode(raw: String?): ChatMode =
 class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     private val store = SecureGatewayStore(app)
     private val quayAccountStore = com.dsh.remote.quayremote.QuayRemoteAccountStore(app)
-    private val tester = ConnectionTester()
     private val prefs = app.getSharedPreferences("dsh-remote", android.content.Context.MODE_PRIVATE)
 
     /**
@@ -221,15 +211,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 局域网分片桥接开关（默认关闭）。
-     *
-     * 桥接在宿主机 0.0.0.0 上以明文 HTTP 转发 dsh-auth cookie，只适合完全可信的局域网；
-     * 默认关闭时所有流量走 SSH 隧道 / TLS 直连。
-     */
-    var lanBridgeEnabled by mutableStateOf(prefs.getBoolean("lan_bridge_enabled", false))
-        private set
-
-    /**
      * 本机 DSH 省电模式开关（默认关闭）：
      * - 关闭（默认）：退出 App 或划掉后台卡片不会停止本机 DSH 运行；
      * - 开启：退出 App 或划掉后台卡片时自动停止本机 DSH，减少后台耗电。
@@ -254,9 +235,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     var localDshUpdateCheck by mutableStateOf<LocalDshUpdateCheckResult?>(null)
         private set
     private var localDshUpdateJob: Job? = null
-    /** 已自动绑定过的后台部署批次，避免同一批完成结果重复切换主机。 */
-    private var lastBoundLocalDeployGeneration = 0L
-
     /** 手机原生系统通知偏好设置（默认全开，实时持久化）。 */
     var notificationPrefs by mutableStateOf(DshNotificationManager.loadPrefs(app))
         private set
@@ -294,27 +272,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         IslandActionReceiver.onDismiss = { islandPublisher?.onDismissed() }
         registerNetworkMonitor(app)
         startAppUpdatePolling()
-        // 后台部署完成（即便部署页面已关闭）后自动绑定并连接本机 DSH。
-        viewModelScope.launch {
-            LocalDshDeployManager.state.collect { st ->
-                if (st.phase != LocalDshDeployManager.Phase.SUCCESS) return@collect
-                if (st.generation == lastBoundLocalDeployGeneration) return@collect
-                val endpoint = st.endpoint ?: return@collect
-                lastBoundLocalDeployGeneration = st.generation
-                val existing = registry.entries.firstOrNull {
-                    it.kind == ConnectionKind.LOCAL && (it.localDshMode.ifBlank { "managed" }) == "managed"
-                }
-                val alive = LocalDshRuntime.currentEndpointIfAlive()
-                if (existing != null && activeLive?.entryId == existing.id && alive?.port == endpoint.port) {
-                    return@collect
-                }
-                addOrConnectLocalDsh(
-                    name = existing?.name?.takeIf { it.isNotBlank() } ?: "本机 DSH",
-                    port = endpoint.port,
-                    mode = "managed",
-                )
-            }
-        }
     }
 
     private fun registerNetworkMonitor(app: Application) {
@@ -826,12 +783,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         islandPublisher?.flushNow()
     }
 
-    fun updateLanBridgeEnabled(enabled: Boolean) {
-        if (lanBridgeEnabled == enabled) return
-        lanBridgeEnabled = enabled
-        prefs.edit().putBoolean("lan_bridge_enabled", enabled).apply()
-    }
-
     fun updateLocalDshPowerSave(enabled: Boolean) {
         if (localDshPowerSave == enabled) return
         localDshPowerSave = enabled
@@ -951,26 +902,22 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 已固定（TOFU）的 SSH 主机密钥条目数。 */
-    fun knownHostsCount(): Int = runCatching { KnownHostsStore.lines().size }.getOrDefault(0)
-
-    /**
-     * 清空已固定的主机密钥：所有 SSH 主机下次连接将重新走 TOFU。
-     * 仅用于主机确实重装/换钥后的人工重置。
-     */
-    fun resetKnownHosts(): Boolean = runCatching { KnownHostsStore.clear() }.getOrDefault(false)
-
     /** 会话消息本地缓存（设置页可开关/改上限/清除） */
     val sessionCache = com.dsh.remote.gateway.SessionCache(app.applicationContext)
 
     var registry by mutableStateOf(store.load())
         private set
 
-    var testReport by mutableStateOf<Map<String, ConnectionTester.TestReport>>(emptyMap())
-        private set
-
-    var testing by mutableStateOf<String?>(null)   // 正在测试的 entryId
-        private set
+    init {
+        // 旧版 SSH / 网关直连 / 本机外部实例等连接方式已移除；只保留带 QuayRemote hostId 的持久连接。
+        val kept = registry.entries.filter {
+            it.kind == ConnectionKind.GATEWAY && it.accountHostId.isNotBlank()
+        }
+        if (kept.size != registry.entries.size) {
+            registry = GatewayRegistry(kept)
+            if (kept.isNotEmpty()) persist()
+        }
+    }
 
     /** 账号免密绑定的一次性票据（仅本次连接使用，用后即清，不持久化）。 */
     private var pendingAccountTicket: String = ""
@@ -1068,63 +1015,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         connectionBannerError = true
     }
 
-    fun addSsh(
-        name: String,
-        sshHost: String,
-        dshPath: String,
-        remotePort: Int,
-        localPort: Int,
-        password: String = "",
-        keyName: String = "",
-        adopt: Boolean = false,
-    ): GatewayEntry {
-        val entry = GatewayEntry(
-            id = UUID.randomUUID().toString(),
-            kind = ConnectionKind.SSH,
-            name = name.trim().ifBlank { sshHost.trim() },
-            sshHost = sshHost.trim(),
-            dshPath = dshPath.trim(),
-            remotePort = remotePort,
-            localPort = localPort,
-            password = password,
-            keyName = keyName,
-            adopt = adopt,
-        )
-        upsert(entry)
-        if (activeLive == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
-        return entry
-    }
-
-    fun addGateway(
-        name: String,
-        url: String,
-        launchToken: String,
-        connectPassword: String = "",
-        e2ePsk: String = "",
-    ): GatewayEntry {
-        val extractedPsk = e2ePsk.trim().ifBlank { extractFragmentPsk(url) }
-        val (cleanUrl, cleanToken) = normalizeGatewayUrlAndToken(url, launchToken)
-        val entry = GatewayEntry(
-            id = UUID.randomUUID().toString(),
-            kind = ConnectionKind.GATEWAY,
-            name = name.trim().ifBlank { cleanUrl },
-            url = cleanUrl,
-            launchToken = if (extractedPsk.isNotBlank()) "" else cleanToken,
-            connectPassword = connectPassword,
-            e2ePsk = extractedPsk,
-        )
-        upsert(entry)
-        if (activeLive == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
-        return entry
-    }
-
-    /**
-     * 自动识别连接：填入一个地址，按形态判断是 SSH 网关还是 GATEWAY 直连，
-     * 构造对应条目并持久化。返回新建条目，UI 可据此立即测试/连接。
-     *
-     * - http(s)://… / host:port/path       → GATEWAY（本地部署版）
-     * - user@host[:port] / ssh://… / host  → SSH（客户端托管隧道版）
-     */
     /** 账号免密绑定：建 Gateway 条目并带一次性票据连接（票据不持久化；仅持久化非敏感的 hostId 供重连续票）。 */
     fun addGatewayWithAccountTicket(name: String, url: String, ticket: String, accountHostId: String = ""): GatewayEntry {
         val (cleanUrl, _) = normalizeGatewayUrlAndToken(url, "")
@@ -1140,59 +1030,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             connectAndChat(entry, freshSession = startupSessionMode == "new", accountTicket = ticket)
         } else {
             switchHost(entry, accountTicket = ticket)
-        }
-        return entry
-    }
-
-    /**
-     * 添加或复用「本机 DSH」主机并立即自托管绑定连接。
-     * 若注册表已存在同模式本机 DSH 条目，直接更新并切过去，避免产生重复的本机条目。
-     */
-    fun addOrConnectLocalDsh(
-        name: String = "本机 DSH",
-        port: Int = 0,
-        mode: String = "managed",
-        externalUrl: String = "",
-        externalToken: String = "",
-    ): GatewayEntry {
-        val cleanMode = if (mode == "external") "external" else "managed"
-        val (cleanUrl, cleanToken) = if (cleanMode == "external") {
-            normalizeGatewayUrlAndToken(externalUrl.ifBlank { "http://127.0.0.1:${port.takeIf { it > 0 } ?: LocalDshMeta.DEFAULT_LOCAL_DSH_PORT}" }, externalToken)
-        } else {
-            val p = port.takeIf { it in 1024..65535 } ?: 0
-            (if (p > 0) "http://127.0.0.1:$p" else "http://127.0.0.1") to ""
-        }
-        val existing = registry.entries.firstOrNull {
-            it.kind == ConnectionKind.LOCAL && (it.localDshMode.ifBlank { "managed" }) == cleanMode
-        }
-        val entry = if (existing != null) {
-            existing.copy(
-                name = name.trim().ifBlank { existing.name },
-                url = cleanUrl,
-                launchToken = cleanToken,
-                localDshPort = port.coerceAtLeast(0),
-                localDshMode = cleanMode,
-                authCookieJson = "",
-            )
-        } else {
-            GatewayEntry(
-                id = UUID.randomUUID().toString(),
-                kind = ConnectionKind.LOCAL,
-                name = name.trim().ifBlank { "本机 DSH" },
-                url = cleanUrl,
-                launchToken = cleanToken,
-                localDshPort = port.coerceAtLeast(0),
-                localDshMode = cleanMode,
-            )
-        }
-        upsert(entry)
-        if (activeLive == null) {
-            connectAndChat(entry, freshSession = startupSessionMode == "new")
-        } else if (activeLive?.entryId == entry.id) {
-            closeActiveOnly()
-            connectAndChat(entry, freshSession = false)
-        } else {
-            switchHost(entry)
         }
         return entry
     }
@@ -1235,44 +1072,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun addAuto(name: String, input: String, launchToken: String = "", adopt: Boolean = false): GatewayEntry {
-        val raw = input.trim()
-        val kind = detectConnectionKind(raw)
-        val entry = when (kind) {
-            ConnectionKind.GATEWAY -> {
-                val (cleanUrl, cleanToken) = normalizeGatewayUrlAndToken(raw, launchToken)
-                GatewayEntry(
-                    id = UUID.randomUUID().toString(),
-                    kind = ConnectionKind.GATEWAY,
-                    name = name.trim().ifBlank { cleanUrl },
-                    url = cleanUrl,
-                    launchToken = cleanToken,
-                )
-            }
-            ConnectionKind.SSH -> {
-                var s = raw.removePrefix("ssh://")
-                // 分离可选的用户名/主机/端口；保留 user@host:port 原样给 sshHost
-                val sshHost = s
-                GatewayEntry(
-                    id = UUID.randomUUID().toString(),
-                    kind = ConnectionKind.SSH,
-                    name = name.trim().ifBlank { sshHost },
-                    sshHost = sshHost,
-                    adopt = adopt,
-                )
-            }
-            ConnectionKind.LOCAL -> GatewayEntry(
-                id = UUID.randomUUID().toString(),
-                kind = ConnectionKind.LOCAL,
-                name = name.trim().ifBlank { "本机 DSH" },
-                localDshMode = "managed",
-            )
-        }
-        upsert(entry)
-        if (activeLive == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
-        return entry
-    }
-
     fun update(entry: GatewayEntry) = upsert(entry)
 
     fun delete(id: String) {
@@ -1300,32 +1099,16 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun runTest(entry: GatewayEntry) {
-        viewModelScope.launch {
-            testing = entry.id
-            val report = when (entry.kind) {
-                ConnectionKind.SSH -> tester.testSsh(entry)
-                ConnectionKind.GATEWAY -> tester.testGateway(entry)
-                ConnectionKind.LOCAL -> tester.testLocal(getApplication(), entry)
-            }
-            testReport = testReport + (entry.id to report)
-            testing = null
-            upsert(entry.copy(lastTestedAt = System.currentTimeMillis(), lastTestSummary = report.summary))
-        }
-    }
-
     /**
-     * 连接并进入聊天：SSH → 隧道+token→cookie；Gateway → token→cookie。
-     * 全部成功后建 LiveSession（mux ready + follow）。
+     * 连接并进入聊天。远程连接仅保留 QuayRemote 账号设备：
+     * 账号票据绑定 E2EE → DshMux 持久连接（自动重连）→ session follow / RPC。
      */
     fun connectAndChat(
         entry: GatewayEntry,
         freshSession: Boolean = startupSessionMode == "new",
-        forceRestart: Boolean = false,
-        /** 账号免密绑定票据：一次性即时连接用，不持久化（过期作废）。 */
+        @Suppress("UNUSED_PARAMETER") forceRestart: Boolean = false,
         accountTicket: String = "",
     ) {
-        // 已连上就不重复连；但只有「已就绪」才算，正在连/连接卡死时允许重入
         if (activeLive != null) return
         connectJob?.cancel()
         showConnectingBanner("正在连接中…")
@@ -1334,297 +1117,87 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         pendingAccountTicket = accountTicket
         prefs.edit().putString("lastEntryId", entry.id).apply()
         inChat = true
-        connectJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        connectJob = viewModelScope.launch(Dispatchers.IO) {
             // 本次自动恢复开始时的用户导航代号；期间用户点新建/切会话/切模式后，自动恢复不再抢页面。
             val navGenAtConnect = sessionNavigationGeneration
             try {
-                // 账号免密重连续票：一次性 ticket 10 分钟后过期且不可复用。
-                // 未显式传 ticket 但条目关联了 QuayRemote 账号设备时，用加密保存的账号会话现场换票，
-                // 覆盖启动自动连接 / 重试 / 切换主机等所有入口。
-                if (pendingAccountTicket.isBlank()) {
-                    val renewed = renewAccountTicket(entry)
-                    if (renewed.isNotBlank()) pendingAccountTicket = renewed
+                val currentEntry = registry.find(entry.id) ?: entry
+                if (currentEntry.accountHostId.isBlank()) {
+                    showErrorBanner("连接失败，点击重试")
+                    actionMessage = "该连接方式已移除，请通过 QuayRemote 账号重新添加设备"
+                    return@launch
                 }
-                var localPort = 0
-                var hostHeader = ""
-                var baseUrl: String? = null
-                val cookieJar = MemoryCookieJar()
-                cookieJarHolder = cookieJar
-                var tunnel: SshTunnelConnector? = null
-                var e2eSession: E2eSession? = null
-                when (entry.kind) {
-                    ConnectionKind.SSH -> {
-                        val connector = SshTunnelConnector(
-                            sshHost = entry.sshHost,
-                            dshPath = entry.dshPath,
-                            remotePortRequested = entry.remotePort,
-                            password = entry.password,
-                            keyName = entry.keyName,
-                            forceRestart = forceRestart,
-                            adopt = entry.adopt,
-                            lanBridgeEnabled = lanBridgeEnabled,
-                        )
-                        tunnel = connector
-                        showConnectingBanner("正在建立 SSH 隧道…")
-                        val (lp, remotePort) = connector.establishTunnel()
-                        localPort = lp
-                        hostHeader = connector.currentAuthority()
-                        showConnectingBanner("正在连接中…")
-                        var token = connector.fetchLaunchToken(remotePort)
-                        val http = GatewayHttpClient(cookieJar, hostHeader = hostHeader)
-                        var exchanged = token != null && http.exchangeTokenForCookie("http://127.0.0.1:$lp", token, hostHeader)
-                        if (!exchanged) {
-                            // 局域网首次连入时若对端桌面端刚唤醒或旧进程刚清理，静默重试一次，避免首包报错中断
-                            kotlinx.coroutines.delay(500)
-                            token = connector.fetchLaunchToken(remotePort)
-                            exchanged = token != null && http.exchangeTokenForCookie("http://127.0.0.1:$lp", token, hostHeader)
-                        }
-                        if (!exchanged) {
-                            connector.close()
-                            showErrorBanner("连接失败，点击重试")
-                            actionMessage = "凭证兑换失败：${connector.lastFetchDebug}"
-                            return@launch
-                        }
-                    }
-                    ConnectionKind.GATEWAY -> {
-                        val currentEntry = registry.find(entry.id) ?: entry
-                        val effectivePsk = currentEntry.e2ePsk.ifBlank { extractFragmentPsk(currentEntry.url) }
-                        val (cleanUrl, effectiveToken) = normalizeGatewayUrlAndToken(currentEntry.url, currentEntry.launchToken)
-                        val authority = gatewayAuthority(cleanUrl)
-                        hostHeader = authority
-                        baseUrl = cleanUrl
-                        if (currentEntry.authCookieJson.isNotBlank()) {
-                            cookieJar.importJson(currentEntry.authCookieJson, authority)
-                        }
-                        val http = GatewayHttpClient(cookieJar, allowInsecureTls = currentEntry.allowInsecureTls, hostHeader = authority)
-                        showConnectingBanner("正在连接中…")
-                        var authed = false
-
-                        // 0) 端到端加密（E2EE v2）优先：
-                        //    账号票据 > `#k=<psk>` > 零知识连接密码（明文密码永不上网）
-                        val ticketForBind = pendingAccountTicket
-                        pendingAccountTicket = "" // 一次性，用后即清
-                        val accountBind = ticketForBind.isNotBlank()
-                        if (accountBind || effectivePsk.isNotBlank() || currentEntry.connectPassword.isNotBlank()) {
-                            val cred = when {
-                                ticketForBind.isNotBlank() -> E2eSession.E2eCredential.Account(ticketForBind)
-                                effectivePsk.isNotBlank() -> E2eSession.E2eCredential.Psk(effectivePsk)
-                                else -> E2eSession.E2eCredential.Password(currentEntry.connectPassword)
-                            }
-                            val candidateE2e = E2eSession(
-                                rawBaseUrl = cleanUrl,
-                                credential = cred,
-                                hostHeader = authority,
-                                allowInsecureTls = currentEntry.allowInsecureTls,
-                                onPskRenewed = { newPsk, _ ->
-                                    val latestNow = registry.find(entry.id) ?: return@E2eSession
-                                    if (latestNow.e2ePsk != newPsk) {
-                                        update(latestNow.copy(e2ePsk = newPsk))
-                                    }
-                                },
-                                credentialRefresher = {
-                                    val latestNow = registry.find(entry.id) ?: currentEntry
-                                    val freshTicket = kotlinx.coroutines.runBlocking { renewAccountTicket(latestNow) }
-                                    if (freshTicket.isNotBlank()) {
-                                        E2eSession.E2eCredential.Account(freshTicket)
-                                    } else {
-                                        null
-                                    }
-                                },
-                            )
-                            when (val bindRes = candidateE2e.ensureBound()) {
-                                is E2eSession.BindResult.Success -> {
-                                    e2eSession = candidateE2e
-                                    authed = true
-                                    android.util.Log.i("DshVM", "E2EE v${bindRes.session.protoVersion} bound (auth=${bindRes.session.authMode}, tunnel=${bindRes.session.tunnelId})")
-                                }
-                                is E2eSession.BindResult.AuthRejected -> {
-                                    showErrorBanner("连接失败，点击重试")
-                                    actionMessage = bindRes.reason
-                                    // 账号票据被拒（无效/过期）时主动弹出登录框，让用户能重新登录换票，
-                                    // 而不是只把"账号票据无效或已过期"文案晾在那里无法恢复。
-                                    if (accountBind) {
-                                        withContext(Dispatchers.Main) {
-                                            promptQuayRelogin(bindRes.reason)
-                                        }
-                                    }
-                                    return@launch
-                                }
-                                is E2eSession.BindResult.Failed -> {
-                                    if (accountBind || effectivePsk.isNotBlank() || candidateE2e.serverStrictMode) {
-                                        showErrorBanner("连接失败，点击重试")
-                                        actionMessage = bindRes.reason
-                                        return@launch
-                                    }
-                                    android.util.Log.w("DshVM", "E2EE bind failed in compat mode, trying fallback: ${bindRes.reason}")
-                                }
-                                is E2eSession.BindResult.Unsupported -> {
-                                    if (accountBind || effectivePsk.isNotBlank()) {
-                                        showErrorBanner("连接失败，点击重试")
-                                        actionMessage = if (accountBind) "目标设备未启用账号免密登录（宿主机插件版本过旧）" else "目标网关未启用 E2EE，无法使用 #k= 加密链接"
-                                        return@launch
-                                    }
-                                    android.util.Log.i("DshVM", "gateway has no v2 E2EE password bind (${bindRes.reason}), falling back to legacy connect")
-                                }
-                            }
-                        }
-
-                        // 1) 兼容模式：若未启用 E2EE，复用 30 天有效期的 dsh-auth-* cookie
-                        if (!authed && cookieJar.hasCookieFor(authority) && http.checkHealth(cleanUrl, authority)) {
-                            authed = true
-                        }
-                        // 2a) 兼容旧版自托管网关：明文 /__dsh/connect（仅在 E2EE 探测为 Unsupported 时触达）
-                        if (!authed && currentEntry.connectPassword.isNotBlank()) {
-                            cookieJar.clear()
-                            authed = http.exchangePasswordForCookie(cleanUrl, currentEntry.connectPassword, authority)
-                            if (!authed) {
-                                actionMessage = "连接密码错误或网关暂不可用"
-                            }
-                        }
-                        // 2b) 若尚无 cookie 或旧 cookie 校验未通过，使用保存的 launchToken 兑换新 cookie
-                        if (!authed && currentEntry.connectPassword.isBlank() && effectiveToken.isNotBlank()) {
-                            cookieJar.clear()
-                            authed = http.exchangeTokenForCookie(cleanUrl, effectiveToken, authority)
-                        }
-                        if (!authed) {
-                            showErrorBanner("连接失败，点击重试")
-                            if (actionMessage.isNullOrBlank()) actionMessage = "凭证兑换失败（过期请更新启动 token、连接密码或加密链接）"
-                            return@launch
-                        }
-                        val exportedCookies = cookieJar.exportJson()
-                        // secret_* 是桌面客户端的 browser-session 主密钥：只在内存使用，
-                        // 绝不写进（即使已加密的）注册表，避免手机成为长期可伪造的会话来源。
-                        val isSecretToken = effectiveToken.startsWith("secret_")
-                        val persistedToken = if (isSecretToken || effectivePsk.isNotBlank()) "" else effectiveToken
-                        val persistedCookies = if (isSecretToken || e2eSession != null) "" else {
-                            exportedCookies.ifBlank { currentEntry.authCookieJson }
-                        }
-                        val updatedEntry = currentEntry.copy(
-                            url = cleanUrl,
-                            launchToken = persistedToken,
-                            e2ePsk = effectivePsk,
-                            authCookieJson = persistedCookies,
-                        )
-                        if (updatedEntry != currentEntry) {
-                            update(updatedEntry)
-                        }
-                        runtimeLaunchToken = effectiveToken
-                    }
-                    ConnectionKind.LOCAL -> {
-                        val currentEntry = registry.find(entry.id) ?: entry
-                        val isExternal = currentEntry.localDshMode == "external"
-                        if (isExternal) {
-                            val (cleanUrl, effectiveToken) = normalizeGatewayUrlAndToken(currentEntry.url, currentEntry.launchToken)
-                            val targetUrl = cleanUrl.ifBlank { "http://127.0.0.1:${currentEntry.localDshPort.takeIf { it > 0 } ?: LocalDshMeta.DEFAULT_LOCAL_DSH_PORT}" }
-                            val authority = gatewayAuthority(targetUrl)
-                            baseUrl = targetUrl
-                            hostHeader = authority
-                            if (currentEntry.authCookieJson.isNotBlank()) {
-                                cookieJar.importJson(currentEntry.authCookieJson, authority)
-                            }
-                            val http = GatewayHttpClient(cookieJar, hostHeader = authority)
-                            showConnectingBanner("正在连接本机 DSH…")
-                            var authed = cookieJar.hasCookieFor(authority) && http.checkHealth(targetUrl, authority)
-                            if (!authed && effectiveToken.isNotBlank()) {
-                                cookieJar.clear()
-                                authed = http.exchangeTokenForCookie(targetUrl, effectiveToken, authority)
-                            }
-                            if (!authed && http.checkHealth(targetUrl, authority)) {
-                                authed = true
-                            }
-                            if (!authed) {
-                                showErrorBanner("连接失败，点击重试")
-                                actionMessage = "本机 DSH（$targetUrl）凭证兑换失败，请检查启动 token 或改用 App 内置部署"
-                                return@launch
-                            }
-                            val exported = cookieJar.exportJson()
-                            val updated = currentEntry.copy(
-                                url = targetUrl,
-                                launchToken = effectiveToken,
-                                authCookieJson = exported.ifBlank { currentEntry.authCookieJson },
-                            )
-                            if (updated != currentEntry) update(updated)
-                            runtimeLaunchToken = effectiveToken
-                        } else {
-                            showConnectingBanner("正在启动本机 DSH…")
-                            val ep = LocalDshRuntime.ensureRunning(
-                                context = getApplication(),
-                                preferredPort = currentEntry.localDshPort,
-                                forceRestart = forceRestart,
-                                onDetail = { detail ->
-                                    viewModelScope.launch(Dispatchers.Main) {
-                                        showConnectingBanner(detail)
-                                    }
-                                },
-                            )
-                            baseUrl = ep.baseUrl
-                            hostHeader = ep.authority
-                            var activeEp = ep
-                            var activeToken = ep.token
-                            var http = GatewayHttpClient(cookieJar, hostHeader = ep.authority)
-                            // 凭证优先用已持久化的 dsh-auth cookie（30 天有效），避免每次冷启动都去消费
-                            // 一次性 launch token；只有 cookie 缺失/失效时才用 token 兑换。
-                            var exchanged = false
-                            if (currentEntry.authCookieJson.isNotBlank()) {
-                                cookieJar.importJson(currentEntry.authCookieJson, ep.authority)
-                                exchanged = cookieJar.hasCookieFor(ep.authority) && http.checkHealth(ep.baseUrl, ep.authority)
-                            }
-                            if (!exchanged) {
-                                showConnectingBanner("正在绑定本机 DSH…")
-                                cookieJar.clear()
-                                exchanged = http.exchangeTokenForCookie(ep.baseUrl, ep.token, ep.authority)
-                            }
-                            // 复用进程场景下 DSH 可能已轮换启动 token，缓存的旧 token 会持续 401。
-                            // 此时强制重启一次拿全新 token 再兑换，避免"一直提示凭证过期"。
-                            if (!exchanged && ep.reused && !forceRestart) {
-                                showConnectingBanner("本机凭证已失效，正在重启网关…")
-                                val fresh = runCatching {
-                                    LocalDshRuntime.ensureRunning(
-                                        context = getApplication(),
-                                        preferredPort = currentEntry.localDshPort,
-                                        forceRestart = true,
-                                    )
-                                }.getOrNull()
-                                if (fresh != null) {
-                                    activeEp = fresh
-                                    activeToken = fresh.token
-                                    baseUrl = fresh.baseUrl
-                                    hostHeader = fresh.authority
-                                    http = GatewayHttpClient(cookieJar, hostHeader = fresh.authority)
-                                    cookieJar.clear()
-                                    exchanged = http.exchangeTokenForCookie(fresh.baseUrl, fresh.token, fresh.authority)
-                                }
-                            }
-                            if (!exchanged) {
-                                kotlinx.coroutines.delay(500)
-                                exchanged = http.exchangeTokenForCookie(activeEp.baseUrl, activeToken, activeEp.authority)
-                            }
-                            if (!exchanged) {
-                                showErrorBanner("连接失败，点击重试")
-                                actionMessage = "本机 DSH 凭证兑换失败（端口 ${activeEp.port}）"
-                                return@launch
-                            }
-                            val exportedCookies = cookieJar.exportJson()
-                            val updated = currentEntry.copy(
-                                url = activeEp.baseUrl,
-                                localDshPort = currentEntry.localDshPort.takeIf { it > 0 } ?: activeEp.port,
-                                localDshMode = "managed",
-                                launchToken = "",
-                                // 持久化已兑换的 cookie，冷启动免兑换；不再清空导致每次都重新消费 token。
-                                authCookieJson = exportedCookies.ifBlank { currentEntry.authCookieJson },
-                            )
-                            if (updated != currentEntry) update(updated)
-                            runtimeLaunchToken = activeToken
-                        }
-                    }
+                val (cleanUrl, _) = normalizeGatewayUrlAndToken(currentEntry.url, "")
+                if (cleanUrl.isBlank()) {
+                    showErrorBanner("连接失败，点击重试")
+                    actionMessage = "设备地址为空，请重新登录 QuayRemote 账号选择设备"
+                    return@launch
                 }
+                val authority = gatewayAuthority(cleanUrl)
                 showConnectingBanner("正在连接中…")
-                // 先声明再赋值：refreshLink 里需要回头更新 live.hostHeader（端口变化时）
+                var ticket = pendingAccountTicket
+                pendingAccountTicket = ""
+                if (ticket.isBlank()) ticket = renewAccountTicket(currentEntry)
+                if (ticket.isBlank()) {
+                    showErrorBanner("连接失败，点击重试")
+                    actionMessage = "QuayRemote 账号会话已失效，请重新登录"
+                    promptQuayRelogin("账号登录已过期，请重新登录以恢复连接")
+                    return@launch
+                }
+
+                // 唯一的远程连接方式：账号票据绑定 E2EE，后续 HTTP RPC 与 WebSocket 都由同一个
+                // E2eSession 封装；DshMux 在断线后自动重连并刷新票据。
+                val activeE2e = E2eSession(
+                    rawBaseUrl = cleanUrl,
+                    credential = E2eSession.E2eCredential.Account(ticket),
+                    hostHeader = authority,
+                    allowInsecureTls = currentEntry.allowInsecureTls,
+                    credentialRefresher = {
+                        val latestNow = registry.find(entry.id) ?: currentEntry
+                        val freshTicket = kotlinx.coroutines.runBlocking { renewAccountTicket(latestNow) }
+                        if (freshTicket.isNotBlank()) {
+                            E2eSession.E2eCredential.Account(freshTicket)
+                        } else {
+                            null
+                        }
+                    },
+                )
+                when (val bindRes = activeE2e.ensureBound()) {
+                    is E2eSession.BindResult.Success -> {
+                        android.util.Log.i(
+                            "DshVM",
+                            "E2EE v${bindRes.session.protoVersion} bound (auth=${bindRes.session.authMode}, tunnel=${bindRes.session.tunnelId})",
+                        )
+                    }
+                    is E2eSession.BindResult.AuthRejected -> {
+                        showErrorBanner("连接失败，点击重试")
+                        actionMessage = bindRes.reason
+                        promptQuayRelogin(bindRes.reason)
+                        return@launch
+                    }
+                    is E2eSession.BindResult.Failed -> {
+                        showErrorBanner("连接失败，点击重试")
+                        actionMessage = bindRes.reason
+                        return@launch
+                    }
+                    is E2eSession.BindResult.Unsupported -> {
+                        showErrorBanner("连接失败，点击重试")
+                        actionMessage = "目标设备未启用账号免密持久连接，请升级远程模块"
+                        return@launch
+                    }
+                }
+
+                val normalizedEntry = currentEntry.copy(
+                    kind = ConnectionKind.GATEWAY,
+                    url = cleanUrl,
+                )
+                if (normalizedEntry != currentEntry) update(normalizedEntry)
+
                 lateinit var live: LiveSession
                 live = LiveSession(
-                    entry.id, localPort, hostHeader, cookieJar, tunnel, baseUrl, sessionCache,
+                    entry.id, 0, authority, MemoryCookieJar(), null, cleanUrl, sessionCache,
                     allowInsecureTls = entry.allowInsecureTls,
-                    e2eSession = e2eSession,
+                    e2eSession = activeE2e,
                     // 排队项被服务端丢弃 / 发送迟迟没有回执：聊天流里那条假气泡已撤下，
                     // 这里把原文交回输入框，用户回车即可重发（服务端并没有这条消息，不会重复）。
                     onOrphanedDraft = { text, reason ->
@@ -1639,174 +1212,20 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     },
                     refreshLink = refreshLink@{
-                        when (entry.kind) {
-                            ConnectionKind.SSH -> {
-                                val connector = tunnel ?: return@refreshLink false
-                                val authorityBefore = connector.currentAuthority()
-                                // 只有 SSH 会话真的死了才需要重建隧道 + 重新拿 token。
-                                // 纯 WS 断开（EOF/ping 超时）情况下 SSH 和 cookie 都还有效，
-                                // 此时再兑换一次 token 反而会挥霍凭证 → beforeReconnect 失败 → 重连死循环。
-                                val wasAlive = connector.isAlive()
-                                if (!connector.ensureAlive { /* 状态由 status 流展示 */ }) {
-                                    return@refreshLink false
-                                }
-                                // 网关可能已经重启并换了地址或端口（旧 cookie 绑定的 authority 随之失效）。
-                                // authority 变了 → 必须重新拉 token 并用新的 Host 头兑换 cookie。
-                                val newHostHeader = connector.currentAuthority()
-                                val endpointChanged = newHostHeader != authorityBefore
-                                if (wasAlive && !endpointChanged) return@refreshLink true   // SSH 没死且端点没变：沿用现有 cookie
-                                val token = connector.fetchLaunchToken(connector.currentRemotePort())
-                                if (token.isNullOrBlank()) {
-                                    // 拿不到新 token 时不要贸然继续：沿用旧 cookie 只会得到 403
-                                    connectingStatus = "网关 token 不可用，正在重试…"
-                                    return@refreshLink endpointChanged.not()
-                                }
-                                // hostHeader 是构造参数（val），端点变了要用新的 authority 头
-                                val http = GatewayHttpClient(cookieJar, hostHeader = newHostHeader)
-                                if (!http.exchangeTokenForCookie(
-                                        "http://127.0.0.1:${connector.boundLocalPort()}",
-                                        token, newHostHeader,
-                                    )
-                                ) {
-                                    return@refreshLink false
-                                }
-                                // mux/rpc 每次建连都读 hostHeader，端口变了必须同步，
-                                // 否则 Host fence 会用旧 authority 校验 → 403
-                                if (live.hostHeader != newHostHeader) {
-                                    android.util.Log.i("DshVM", "remote port changed → hostHeader=$newHostHeader")
-                                    live.hostHeader = newHostHeader
-                                }
-                                true
-                            }
-                            ConnectionKind.GATEWAY -> {
-                                val latest = registry.find(entry.id) ?: entry
-                                val (u, tok) = normalizeGatewayUrlAndToken(latest.url, runtimeLaunchToken ?: latest.launchToken)
-                                val auth = gatewayAuthority(u)
-                                if (live.hostHeader != auth) {
-                                    live.hostHeader = auth
-                                }
-                                // E2EE 模式重连：直接重新握手/绑定（账号票据过期自动现场续票，零知识密码或 PSK 均无感恢复）
-                                val activeE2e = live.e2eSession
-                                if (activeE2e != null) {
-                                    val latestPsk = latest.e2ePsk.ifBlank { extractFragmentPsk(latest.url) }
-                                    if (activeE2e.credential is E2eSession.E2eCredential.Account) {
-                                        // 账号 ticket 是一次性的：bind 成功即被服务端消费，
-                                        // 即使距离 exp 还早，再用旧票 rebind 也必然 invalid_account_ticket。
-                                        // 所以账号模式每次重连都无条件现场换新票，不能只在"临近过期"时换。
-                                        val freshTicket = renewAccountTicket(latest)
-                                        if (freshTicket.isNotBlank()) {
-                                            activeE2e.credential = E2eSession.E2eCredential.Account(freshTicket)
-                                        } else {
-                                            // 换票失败（多为账号会话过期）：直接弹登录框，别拿旧票去 bind 撞 401。
-                                            connectingStatus = "账号票据已失效，请重新登录"
-                                            viewModelScope.launch(Dispatchers.Main) {
-                                                promptQuayRelogin("账号登录已过期，请重新登录以恢复连接")
-                                            }
-                                            return@refreshLink false
-                                        }
-                                    } else if (latestPsk.isNotBlank()) {
-                                        activeE2e.credential = E2eSession.E2eCredential.Psk(latestPsk)
-                                    } else if (latest.connectPassword.isNotBlank()) {
-                                        activeE2e.credential = E2eSession.E2eCredential.Password(latest.connectPassword)
-                                    }
-                                    return@refreshLink when (val re = activeE2e.rebind(activeE2e.current()?.sid)) {
-                                        is E2eSession.BindResult.Success -> true
-                                        is E2eSession.BindResult.AuthRejected -> {
-                                            connectingStatus = re.reason
-                                            // 重连时账号票据被拒：连续换票仍失败，弹登录框让用户重登。
-                                            if (activeE2e.credential is E2eSession.E2eCredential.Account) {
-                                                viewModelScope.launch(Dispatchers.Main) {
-                                                    promptQuayRelogin("账号登录已过期，请重新登录以恢复连接")
-                                                }
-                                            }
-                                            false
-                                        }
-                                        else -> {
-                                            connectingStatus = "端到端加密会话重连中…"
-                                            false
-                                        }
-                                    }
-                                }
-                                val http = GatewayHttpClient(cookieJar, allowInsecureTls = latest.allowInsecureTls, hostHeader = auth)
-                                if (cookieJar.hasCookieFor(auth) && http.checkHealth(u, auth)) {
-                                    return@refreshLink true
-                                }
-                                cookieJar.clear()
-                                // 自托管模式：用连接密码重连（网关重启后 launch token 变化无感）
-                                if (latest.connectPassword.isNotBlank()) {
-                                    if (http.exchangePasswordForCookie(u, latest.connectPassword, auth)) {
-                                        val exported = cookieJar.exportJson()
-                                        if (exported.isNotBlank()) update(latest.copy(url = u, authCookieJson = exported))
-                                        return@refreshLink true
-                                    }
-                                } else if (tok.isNotBlank()) {
-                                    if (http.exchangeTokenForCookie(u, tok, auth)) {
-                                        val exported = cookieJar.exportJson()
-                                        val isSecretToken = tok.startsWith("secret_")
-                                        if (!isSecretToken && exported.isNotBlank()) {
-                                            update(latest.copy(url = u, launchToken = tok, authCookieJson = exported))
-                                        } else if (isSecretToken) {
-                                            update(latest.copy(url = u, launchToken = "", authCookieJson = ""))
-                                        }
-                                        return@refreshLink true
-                                    }
-                                }
-                                connectingStatus = if (latest.connectPassword.isNotBlank()) "连接密码已失效，请重新输入" else "会话凭证已失效，请重新获取 token"
+                        val latest = registry.find(entry.id) ?: currentEntry
+                        val freshTicket = renewAccountTicket(latest)
+                        if (freshTicket.isBlank()) {
+                            promptQuayRelogin("账号登录已过期，请重新登录以恢复连接")
+                            return@refreshLink false
+                        }
+                        activeE2e.credential = E2eSession.E2eCredential.Account(freshTicket)
+                        when (val re = activeE2e.rebind(activeE2e.current()?.sid)) {
+                            is E2eSession.BindResult.Success -> true
+                            is E2eSession.BindResult.AuthRejected -> {
+                                promptQuayRelogin(re.reason)
                                 false
                             }
-                            ConnectionKind.LOCAL -> {
-                                val latest = registry.find(entry.id) ?: entry
-                                if (latest.localDshMode == "external") {
-                                    val (u, tok) = normalizeGatewayUrlAndToken(latest.url, runtimeLaunchToken ?: latest.launchToken)
-                                    val auth = gatewayAuthority(u)
-                                    if (live.hostHeader != auth) live.hostHeader = auth
-                                    val http = GatewayHttpClient(cookieJar, hostHeader = auth)
-                                    if (cookieJar.hasCookieFor(auth) && http.checkHealth(u, auth)) return@refreshLink true
-                                    cookieJar.clear()
-                                    if (tok.isNotBlank() && http.exchangeTokenForCookie(u, tok, auth)) return@refreshLink true
-                                    connectingStatus = "本机外部 DSH 暂不可达，请确认服务正在运行"
-                                    false
-                                } else {
-                                    val ep = runCatching {
-                                        LocalDshRuntime.ensureRunning(getApplication(), preferredPort = latest.localDshPort)
-                                    }.getOrNull() ?: return@refreshLink false
-                                    if (live.remoteBaseUrl != null && live.remoteBaseUrl != ep.baseUrl) {
-                                        // 端口发生变化（原端口被占而重分配）：重建会话切换到新端点
-                                        viewModelScope.launch(Dispatchers.Main) {
-                                            closeActiveOnly()
-                                            connectAndChat(latest.copy(url = ep.baseUrl, localDshPort = ep.port), freshSession = false)
-                                        }
-                                        return@refreshLink false
-                                    }
-                                    if (live.hostHeader != ep.authority) live.hostHeader = ep.authority
-                                    val http = GatewayHttpClient(cookieJar, hostHeader = ep.authority)
-                                    if (cookieJar.hasCookieFor(ep.authority) && http.checkHealth(ep.baseUrl, ep.authority)) {
-                                        return@refreshLink true
-                                    }
-                                    cookieJar.clear()
-                                    var okExchange = http.exchangeTokenForCookie(ep.baseUrl, ep.token, ep.authority)
-                                    if (okExchange) {
-                                        runtimeLaunchToken = ep.token
-                                    }
-                                    // 复用进程但 token 已被轮换 → token 被拒（401）。
-                                    // 强制重启拿新 token，再兑换一次，打破"一直凭证过期"的重连死循环。
-                                    if (!okExchange && ep.reused) {
-                                        val fresh = runCatching {
-                                            LocalDshRuntime.ensureRunning(
-                                                getApplication(), preferredPort = latest.localDshPort, forceRestart = true,
-                                            )
-                                        }.getOrNull()
-                                        if (fresh != null) {
-                                            if (live.hostHeader != fresh.authority) live.hostHeader = fresh.authority
-                                            val http2 = GatewayHttpClient(cookieJar, hostHeader = fresh.authority)
-                                            cookieJar.clear()
-                                            okExchange = http2.exchangeTokenForCookie(fresh.baseUrl, fresh.token, fresh.authority)
-                                            if (okExchange) runtimeLaunchToken = fresh.token
-                                        }
-                                    }
-                                    okExchange
-                                }
-                            }
+                            else -> false
                         }
                     },
                 )
@@ -2050,8 +1469,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     val canRestartGateway: Boolean
-        get() = _lastEntry?.kind == ConnectionKind.SSH ||
-            (_lastEntry?.kind == ConnectionKind.LOCAL && _lastEntry?.localDshMode != "external")
+        get() = _lastEntry?.kind == ConnectionKind.LOCAL && _lastEntry?.localDshMode != "external"
 
     // ---- DSH 引擎版本检查（设置页「检查更新」按钮） ----
 
@@ -2518,13 +1936,12 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         return false
     }
 
-    /** 重启远端/本机 DSH 网关（SSH 与本机自托管支持），完成后自动重连并恢复当前会话。 */
+    /** 重启本机自托管 DSH 网关，完成后自动重连并恢复当前会话。 */
     fun restartGateway() {
         val entry = _lastEntry ?: return
-        val canRestart = entry.kind == ConnectionKind.SSH ||
-            (entry.kind == ConnectionKind.LOCAL && entry.localDshMode != "external")
+        val canRestart = entry.kind == ConnectionKind.LOCAL && entry.localDshMode != "external"
         if (!canRestart) {
-            actionMessage = "仅 SSH 连接或本机自托管 DSH 支持重启网关"
+            actionMessage = "当前远程连接由 QuayRemote 托管，无需在客户端重启网关"
             actionUndo = null
             return
         }
@@ -2539,11 +1956,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         connectAndChat(entry, freshSession = false, forceRestart = true)
     }
 
-    @Volatile private var cookieJarHolder: MemoryCookieJar? = null
     /** 当前连接尝试的 job：重复点“连接”时取消上一次，避免旧尝试把状态写回去。 */
     private var connectJob: Job? = null
-    /** GATEWAY 启动 token 的内存副本（仅本次会话，绝不落盘）：断线重连时重兑 cookie 用。 */
-    @Volatile private var runtimeLaunchToken: String? = null
 
     /** 菜单动作的一次性反馈（成功/失败原因），选择页以 toast 显示。 */
     var actionMessage by mutableStateOf<String?>(null)
@@ -2858,7 +2272,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         DshNotificationManager.activeSessionId = ""
         DshKeepAliveService.stop(getApplication())
         prev?.close()
-        runtimeLaunchToken = null
         modelCatalog.value = null
         defaultModel.value = null
         currentModel.value = null
@@ -2911,21 +2324,12 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 更新条目并无缝重连（供编辑主机弹窗调用）。 */
     fun updateLive(entry: GatewayEntry) {
-        val normalized = if (entry.kind == ConnectionKind.GATEWAY) {
-            val prev = registry.find(entry.id)
-            val (cleanUrl, extractedToken) = normalizeGatewayUrlAndToken(entry.url, entry.launchToken)
-            val resolvedToken = extractedToken.ifBlank { prev?.launchToken.orEmpty() }
-            val clearOldCookie = prev == null ||
-                prev.url != cleanUrl ||
-                (extractedToken.isNotBlank() && extractedToken != prev.launchToken)
-            entry.copy(
-                url = cleanUrl,
-                launchToken = resolvedToken,
-                authCookieJson = if (clearOldCookie) "" else prev?.authCookieJson.orEmpty(),
-            )
-        } else {
-            entry
-        }
+        val prev = registry.find(entry.id) ?: entry
+        val normalized = entry.copy(
+            kind = ConnectionKind.GATEWAY,
+            accountHostId = prev.accountHostId.ifBlank { entry.accountHostId },
+            url = prev.url,
+        )
         update(normalized)
         if (activeLive?.entryId == normalized.id || activeLive == null) {
             closeActiveOnly()
@@ -5680,12 +5084,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-
-    fun importSshKey(name: String, pem: String): Boolean {
-        return runCatching { SshKeyStore.importKey(name, pem) }.isSuccess
-    }
-
-    fun listSshKeys(): List<String> = SshKeyStore.listKeys().map { it.name }
 
     private fun upsert(entry: GatewayEntry) {
         val others = registry.entries.filterNot { it.id == entry.id || it.name.equals(entry.name, ignoreCase = true) }

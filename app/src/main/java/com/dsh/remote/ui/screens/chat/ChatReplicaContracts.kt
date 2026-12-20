@@ -70,8 +70,8 @@ data class ReplicaAccount(
     val status: String = "在线",
     /** 远程 DSH 网关服务是否在线，与当前 App 是否已连接到它无关。 */
     val online: Boolean = status == "在线",
-    // 连接类型：主机面板据此只给 GATEWAY 主机显示二维码入口
-    val kind: ConnectionKind = ConnectionKind.SSH,
+    // 连接类型：远程设备固定为 QuayRemote 持久连接。
+    val kind: ConnectionKind = ConnectionKind.GATEWAY,
 )
 
 // ---- 旁聊文件夹二级存储：点文件夹头折叠/展开，会话缩进显示 ----

@@ -23,7 +23,7 @@ import javax.crypto.spec.SecretKeySpec
  * 单个远程网关的端到端加密（E2EE v2）会话管理器。
  *
  * 特性：
- * - 自动探测 `/__dsh/handshake`，支持 PSK（`#k=`）与零知识连接密码（PBKDF2+HMAC，明文密码永不上网）；
+ * - 自动探测 `/__dsh/handshake`，仅使用 QuayRemote 账号一次性票据绑定；
  * - 强制绑定每网关唯一 `tunnelId`（v2 域分离），不同网关间密文与密钥完全隔离；
  * - 线程安全：双检锁避免并发请求重复握手，401 时按 sid 原子失效并自动重绑；
  * - 支持服务端 PSK 轮换 `renew` 回调持久化。
@@ -33,7 +33,6 @@ class E2eSession(
     @Volatile var credential: E2eCredential,
     private val hostHeader: String? = null,
     private val allowInsecureTls: Boolean = false,
-    private val onPskRenewed: ((newPsk: String, kid: String?) -> Unit)? = null,
     /**
      * 凭据续期回调（例如 QuayRemote 账号免密一次性 ticket 过期时自动换取新票据）。
      * 在账号票据临期或 `/__dsh/bind` 返回 `invalid_account_ticket` 时由底层自动调用，
@@ -42,9 +41,7 @@ class E2eSession(
     private val credentialRefresher: (() -> E2eCredential?)? = null,
 ) {
     sealed class E2eCredential {
-        data class Psk(val psk: String) : E2eCredential()
-        data class Password(val password: String) : E2eCredential()
-        /** 账号免密绑定：ticket 由 quayremote 登录后签发，bindKey = SHA256(ticket)。 */
+        /** 账号免密绑定：ticket 由 QuayRemote 登录后签发，bindKey = SHA256(ticket)。 */
         data class Account(val ticket: String) : E2eCredential()
     }
 
@@ -64,7 +61,6 @@ class E2eSession(
         val authMode: String,
         val c2sKey: ByteArray,
         val s2cKey: ByteArray,
-        val pskKid: String?,
     ) {
         private val c2sSeq = AtomicLong(0L)
         // 同一 E2EE 会话下 HTTP 大文件下载流与 DshMux WebSocket 共享服务端单调 s2c 序号；
@@ -194,14 +190,6 @@ class E2eSession(
         }
     }
 
-    fun applyRenewal(newPsk: String, kid: String?) {
-        if (newPsk.isBlank()) return
-        if (credential is E2eCredential.Psk) {
-            credential = E2eCredential.Psk(newPsk)
-        }
-        runCatching { onPskRenewed?.invoke(newPsk, kid) }
-    }
-
     fun ensureBound(client: OkHttpClient = rawClient): BindResult {
         active?.let { return BindResult.Success(it) }
         synchronized(lock) {
@@ -279,42 +267,13 @@ class E2eSession(
         lastFingerprint = fingerprint
 
         val useV2 = protoMax >= E2eCrypto.PROTO_VERSION_V2 && !tunnelId.isNullOrBlank()
-        val cred = credential
-        val authMode: String
-        val secretKey: ByteArray
-
-        when (cred) {
-            is E2eCredential.Psk -> {
-                authMode = "psk"
-                secretKey = try {
-                    E2eCrypto.unb64u(cred.psk)
-                } catch (e: Exception) {
-                    return BindResult.AuthRejected("无效的端到端密钥 (#k=)")
-                }
-            }
-            is E2eCredential.Password -> {
-                val pwKdf = challenge["pwKdf"] as? JsonObject
-                if (!useV2 || pwKdf == null) {
-                    return if (strict) {
-                        BindResult.Failed("网关开启了严格零知识模式但未启用零知识密码认证")
-                    } else {
-                        BindResult.Unsupported("gateway does not advertise v2 password E2EE")
-                    }
-                }
-                authMode = "password"
-                val iterations = pwKdf["iterations"]?.jsonPrimitive?.intOrNull ?: E2eCrypto.DEFAULT_PW_KDF_ITERATIONS
-                val saltOverride = pwKdf["salt"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-                secretKey = E2eCrypto.derivePasswordKey(cred.password, tunnelId!!, iterations, saltOverride)
-            }
-            is E2eCredential.Account -> {
-                // 账号票据绑定：必须用 v2（绑定 hostId），bindKey = SHA256(ticket ASCII)
-                if (!useV2) {
-                    return BindResult.Unsupported("gateway does not support v2 account binding")
-                }
-                authMode = "account"
-                secretKey = E2eCrypto.sha256(cred.ticket.toByteArray(Charsets.US_ASCII))
-            }
+        val cred = credential as E2eCredential.Account
+        // 账号票据绑定：必须用 v2（绑定 hostId），bindKey = SHA256(ticket ASCII)
+        if (!useV2) {
+            return BindResult.Unsupported("gateway does not support v2 account binding")
         }
+        val authMode = "account"
+        val secretKey = E2eCrypto.sha256(cred.ticket.toByteArray(Charsets.US_ASCII))
 
         val keyPair = E2eCrypto.generateEcKeyPair()
         val cpk = E2eCrypto.spkiB64u(keyPair)
@@ -334,7 +293,7 @@ class E2eSession(
                 put("auth", authMode)
                 put("tunnelId", tunnelId!!)
             }
-            if (cred is E2eCredential.Account) put("ticket", cred.ticket)
+            put("ticket", cred.ticket)
             put("kid", kid)
             put("cpk", cpk)
             put("nonce", nonce)
@@ -355,7 +314,7 @@ class E2eSession(
                 if (resp.code == 429) {
                     val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
                     val sec = obj?.get("retryAfterSec")?.jsonPrimitive?.intOrNull ?: 30
-                    val hint = obj?.get("hint")?.jsonPrimitive?.content ?: "密码错误次数过多，请等待 ${sec} 秒后再试"
+                    val hint = obj?.get("hint")?.jsonPrimitive?.content ?: "请求过于频繁，请等待 ${sec} 秒后再试"
                     return BindResult.AuthRejected(hint)
                 }
                 if (resp.code == 401) {
@@ -364,7 +323,6 @@ class E2eSession(
                     val hint = obj?.get("hint")?.jsonPrimitive?.content
                     // 账号免密 ticket 已过期：现场通过 credentialRefresher 换取新票据并透明重试一次
                     if (allowCredentialRefresh &&
-                        cred is E2eCredential.Account &&
                         (errCode == "invalid_account_ticket" || errCode == "challenge_expired")
                     ) {
                         val refreshed = runCatching { credentialRefresher?.invoke() }.getOrNull()
@@ -375,7 +333,6 @@ class E2eSession(
                     }
                     val msg = when {
                         !hint.isNullOrBlank() -> hint
-                        errCode == "bad_connect_password" -> "连接密码错误"
                         errCode == "invalid_account_ticket" -> "账号票据无效或已过期，请重新登录账号"
                         errCode == "challenge_expired" -> "握手挑战已过期"
                         else -> "端到端加密密钥被拒绝（可能已轮换）"
@@ -405,8 +362,6 @@ class E2eSession(
         val sidBytes = E2eCrypto.unb64u(sid)
         val negotiatedTunnelId = if (useV2) (bindRespJson["tunnelId"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: tunnelId) else null
         val negotiatedProto = if (useV2) E2eCrypto.PROTO_VERSION_V2 else E2eCrypto.PROTO_VERSION_V1
-        val pskKid = bindRespJson["pskKid"]?.jsonPrimitive?.content
-
         val shared = E2eCrypto.sharedSecret(keyPair.private, spk)
         val derived = E2eCrypto.deriveKeys(
             secret = shared,
@@ -426,7 +381,6 @@ class E2eSession(
             authMode = authMode,
             c2sKey = derived.c2s,
             s2cKey = derived.s2c,
-            pskKid = pskKid,
         )
         active = session
         return BindResult.Success(session)

@@ -19,7 +19,7 @@ class GatewayWebSocketCloseTest {
     fun e2eCloseNotifiesListenerExactlyOnce() {
         val session = E2eSession(
             rawBaseUrl = "https://gateway.example.invalid",
-            credential = E2eSession.E2eCredential.Psk("dummy-psk"),
+            credential = E2eSession.E2eCredential.Account("dummy-ticket"),
         )
         val closed = AtomicInteger(0)
         var closedCode = -1
@@ -47,7 +47,7 @@ class GatewayWebSocketCloseTest {
     fun gatewayCloseAlwaysEmitsTerminalEvent() = runBlocking {
         val session = E2eSession(
             rawBaseUrl = "https://gateway.example.invalid",
-            credential = E2eSession.E2eCredential.Psk("dummy-psk"),
+            credential = E2eSession.E2eCredential.Account("dummy-ticket"),
         )
         val sockets = listOf(
             // E2EE 分支：此前 E2eWebSocket.close() 不回调 listener，DshMux 采集协程永不退出。

@@ -11,27 +11,33 @@ import org.junit.Test
 
 class GatewayRegistryTest {
     @Test
-    fun `encode-decode roundtrip preserves entries including launchToken and authCookieJson`() {
-        val reg = GatewayRegistry(
-            listOf(
-                GatewayEntry(id = "1", kind = ConnectionKind.SSH, name = "homelab", sshHost = "u@h:22", dshPath = "/opt/dsh", remotePort = 13080),
-                GatewayEntry(
-                    id = "2",
-                    kind = ConnectionKind.GATEWAY,
-                    name = "vps",
-                    url = "https://dsh.example.com/dsh",
-                    launchToken = "tok-persist",
-                    authCookieJson = """[{"authority":"dsh.example.com","name":"dsh-auth-xyz","value":"v1.a.b","domain":"dsh.example.com","path":"/","expiresAt":4102444800000}]""",
-                ),
-            )
+    fun `encode-decode roundtrip preserves QuayRemote account entry`() {
+        val entry = GatewayEntry(
+            id = "2",
+            kind = ConnectionKind.GATEWAY,
+            name = "vps",
+            url = "https://relay.example.com/host-1",
+            accountHostId = "host-1",
+            allowInsecureTls = true,
         )
-        val back = GatewayRegistry.decode(reg.encode())
-        assertEquals(2, back.entries.size)
-        assertEquals(ConnectionKind.SSH, back.entries[0].kind)
-        assertEquals("/opt/dsh", back.entries[0].dshPath)
-        assertEquals("https://dsh.example.com/dsh", back.entries[1].url)
-        assertEquals("tok-persist", back.entries[1].launchToken)
-        assertTrue(back.entries[1].authCookieJson.contains("dsh-auth-xyz"))
+        val back = GatewayRegistry.decode(GatewayRegistry(listOf(entry)).encode())
+        assertEquals(1, back.entries.size)
+        assertEquals("https://relay.example.com/host-1", back.entries[0].url)
+        assertEquals("host-1", back.entries[0].accountHostId)
+        assertTrue(back.entries[0].allowInsecureTls)
+    }
+
+    @Test
+    fun `legacy credentials in old json are ignored`() {
+        val legacy = """
+            {"entries":[{"id":"2","kind":"gateway","name":"vps","url":"https://dsh.example.com",
+            "launchToken":"tok","connectPassword":"pass","sshHost":"u@h:22",
+            "createdAt":1700000000000,"lastTestedAt":0,"lastTestSummary":""}]}
+        """.trimIndent()
+        val back = GatewayRegistry.decode(legacy)
+        assertEquals(1, back.entries.size)
+        assertEquals("vps", back.entries[0].name)
+        assertEquals("", back.entries[0].accountHostId)
     }
 
     @Test

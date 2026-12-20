@@ -18,7 +18,7 @@ import org.robolectric.annotation.ConscryptMode
 /**
  * 侧栏底部连接切换模块回归测试：
  * - 最下方展开按钮主展示当前登录的 Remote 账号 + 当前连接设备状态；
- * - 展开后仅展示所添加和连接的设备列表、快捷编辑/二维码/添加设备及顶栏轻量账号动作。
+ * - 展开后仅展示所添加和连接的设备列表、快捷编辑/添加设备及顶栏轻量账号动作。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -51,7 +51,6 @@ class LeftSidebarAccountDockTest {
         var loginClicked = false
         var signOutClicked = false
         var addClicked = false
-        var qrIdx = -1
         var editIdx = -1
 
         composeRule.setContent {
@@ -76,7 +75,6 @@ class LeftSidebarAccountDockTest {
                 accountSignedIn = true,
                 onAccountSelect = { selectedIdx = it },
                 onAccountEdit = { editIdx = it },
-                onAccountShowQr = { qrIdx = it },
                 onAccountLogin = { loginClicked = true },
                 onAccountSignOut = { signOutClicked = true },
                 onAddConnection = { addClicked = true },
@@ -108,9 +106,6 @@ class LeftSidebarAccountDockTest {
 
         composeRule.onNodeWithContentDescription("添加设备").performClick()
         assertTrue(addClicked)
-
-        composeRule.onNodeWithContentDescription("设备二维码").performClick()
-        assertEquals(0, qrIdx)
 
         composeRule.onAllNodes(androidx.compose.ui.test.hasContentDescription("编辑设备"))[1].performClick()
         assertEquals(1, editIdx)

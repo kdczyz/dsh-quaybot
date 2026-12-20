@@ -41,41 +41,8 @@ data class GatewayEntry(
     val id: String,
     val kind: ConnectionKind,
     val name: String,
-    // --- SSH 连接字段 ---
-    /** user@host:port 形式 */
-    val sshHost: String = "",
-    /** 远端 dsh 可执行文件全路径；空 = 自动探测（非交互 shell PATH 常不同） */
-    val dshPath: String = "",
-    /** 远端网关监听端口；0 = 自动挑空闲端口 */
-    val remotePort: Int = 0,
-    /** 本地转发端口；0 = 自动挑空闲端口（刻意异于远端口，避免撞本机已有实例） */
-    val localPort: Int = 0,
-    /** SSH 密码认证（可选）；与 keyName 二选一。随注册表一起加密落盘 */
-    val password: String = "",
-    /** 关联导入的私钥文件名（可选）；空 = 用密码或扫描全部已导入密钥 */
-    val keyName: String = "",
-    /**
-     * 接管已有实例：远端若存在「用别的命令启动」的 dsh 网关，照样接管复用，
-     * 不报错、尽量不重启进程（重启会打断该实例上正在跑的会话）。
-     */
-    val adopt: Boolean = false,
-    // --- Remote Gateway 连接字段 ---
-    /** 对外通告根 URL，可含挂载前缀，如 https://dsh.example.com/dsh/ */
+    /** 远程设备地址（由 QuayRemote 设备条目生成）。 */
     val url: String = "",
-    /** 网关进程启动 token（随加密注册表持久化，供切换网关或重启 App 后复连/重兑） */
-    val launchToken: String = "",
-    /**
-     * 自托管连接密码：非空时优先走 E2EE v2 零知识口令绑定（明文密码永不上网），
-     * 仅在旧版未升级网关上兼容回退 `/__dsh/connect`。网关重启后 token 变化无感。
-     */
-    val connectPassword: String = "",
-    /**
-     * 端到端加密 PSK（来自 `#k=<psk>` 链接）：非空时强制走 E2EE v2 加密通道，
-     * 服务端轮换新 PSK 时通过 `renew` 帧自动更新持久化。
-     */
-    val e2ePsk: String = "",
-    /** 已兑换成功的 dsh-auth-* 会话 Cookie 序列化快照（30 天有效期，随加密注册表持久化） */
-    val authCookieJson: String = "",
     /**
      * QuayRemote 账号免密登录关联的设备 hostId（非敏感）。非空时，连接/重连前用账号会话
      * 现场换取一次性免密票据（auth=account），避免一次性 ticket 过期导致重连失败。

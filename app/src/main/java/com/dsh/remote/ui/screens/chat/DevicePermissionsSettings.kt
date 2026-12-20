@@ -80,7 +80,7 @@ internal fun rememberDevicePermissionsSnapshot(): Pair<DevicePermissionsSnapshot
 
 /**
  * 「设置 → 系统 → 权限设置」二级页内容：
- * 本机 DSH 省电开关 + Android 非 Root 权限一站式授权中心。
+ * Android 非 Root 权限一站式授权中心。
  *
  * 视觉结构：授权概览 → 省电与后台 → 控制与交互 → 文件、安装与定时 → 硬件与个人数据 → 进阶能力。
  * 图标全部使用 [PermissionIcons] 的 24×24 SVG 线性路径，以单色 tint 渲染。
@@ -88,8 +88,6 @@ internal fun rememberDevicePermissionsSnapshot(): Pair<DevicePermissionsSnapshot
 internal fun LazyListScope.devicePermissionsSettingsItems(
     snapshot: DevicePermissionsSnapshot,
     onRefresh: () -> Unit,
-    localDshPowerSave: Boolean,
-    onToggleLocalDshPowerSave: (Boolean) -> Unit,
 ) {
     // 顶部概览卡片 + 紧急接管恢复横幅
     item(key = "dev-perm-summary") {
@@ -110,53 +108,9 @@ internal fun LazyListScope.devicePermissionsSettingsItems(
     // 分组 1：省电与后台保活
     item(key = "dev-perm-power") {
         val context = LocalContext.current
-        val powerGranted = listOf(localDshPowerSave, snapshot.ignoreBatteryOptimizations).count { it }
         Column {
-            PermissionSectionHeader(title = "省电与后台", detail = "$powerGranted / 2")
+            PermissionSectionHeader(title = "省电与后台", detail = if (snapshot.ignoreBatteryOptimizations) "已放行" else "待设置")
             PermissionCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleLocalDshPowerSave(!localDshPowerSave) }
-                        .padding(vertical = 13.dp),
-                ) {
-                    PermissionIconTile(PermissionIcons.Battery)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "省电模式",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = TextWhite,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = if (localDshPowerSave) {
-                                "已开启 · 切后台继续保活，划掉卡片或退出时自动停止本机 DSH 及 PRoot / Node 子进程"
-                            } else {
-                                "默认关闭 · 退出 App 或划掉后台卡片不会停止本机 DSH 运行"
-                            },
-                            fontSize = 11.5.sp,
-                            lineHeight = 17.sp,
-                            color = TextGray,
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Switch(
-                        checked = localDshPowerSave,
-                        onCheckedChange = onToggleLocalDshPowerSave,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = SurfaceWhite,
-                            checkedTrackColor = TextWhite,
-                            checkedBorderColor = TextWhite,
-                            uncheckedThumbColor = TextGray,
-                            uncheckedTrackColor = ChipBg,
-                            uncheckedBorderColor = BorderLight,
-                        ),
-                    )
-                }
-                PermissionRowDivider()
                 PermissionActionRow(
                     icon = PermissionIcons.Leaf,
                     title = "忽略电池优化",

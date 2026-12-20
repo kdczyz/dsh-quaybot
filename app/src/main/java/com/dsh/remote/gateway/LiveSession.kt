@@ -1953,7 +1953,6 @@ class LiveSession(
                     val linkOk = refreshLink?.invoke() ?: true
                     linkOk
                 },
-                lanBridgeProvider = { tunnel?.lanBridge },
                 allowInsecureTls = allowInsecureTls,
                 e2eSession = e2eSession,
             )
@@ -1969,7 +1968,6 @@ class LiveSession(
                 cookieJar = cookieJar,
                 baseUrl = baseUrl,
                 onRecoverLink = { refreshLink?.invoke() ?: true },
-                lanBridgeProvider = { tunnel?.lanBridge },
                 allowInsecureTls = allowInsecureTls,
                 e2eSession = e2eSession,
             )
@@ -1982,7 +1980,6 @@ class LiveSession(
                 cookieJar = cookieJar,
                 baseUrl = baseUrl,
                 onRecoverLink = { refreshLink?.invoke() ?: true },
-                lanBridgeProvider = { tunnel?.lanBridge },
                 allowInsecureTls = allowInsecureTls,
                 e2eSession = e2eSession,
             )
