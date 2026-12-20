@@ -35,6 +35,7 @@ data class HostScreenStreamState(
     val connected: Boolean = false,
     val activeProfile: String = "",
     val codecName: String = "",
+    val backend: String = "",
     val isHardware: Boolean = false,
     val width: Int = 1920,
     val height: Int = 1080,
@@ -334,7 +335,8 @@ internal class HostScreenWsStream(
     }
 
     fun releaseTakeover() {
-        sendControlJson("""{"type":"release"}""")
+        // 通过输入泵串行发送 release，确保队列中尚未发出的 mouseup/click 一定先到达服务端。
+        inputPump.enqueue("""{"type":"release"}""", coalesce = false)
     }
 
     fun dismissConflict() {
@@ -430,7 +432,16 @@ internal class HostScreenWsStream(
                         val w = obj["width"]?.jsonPrimitive?.intOrNull ?: state.width
                         val h = obj["height"]?.jsonPrimitive?.intOrNull ?: state.height
                         val fps = obj["fps"]?.jsonPrimitive?.intOrNull ?: state.fps
-                        updateState { copy(width = w, height = h, fps = fps, errorMessage = null) }
+                        val backend = obj["backend"]?.jsonPrimitive?.content.orEmpty()
+                        updateState {
+                            copy(
+                                width = w,
+                                height = h,
+                                fps = fps,
+                                backend = backend.ifBlank { state.backend },
+                                errorMessage = null,
+                            )
+                        }
                     }
                     "codec_switch" -> {
                         val profile = obj["profile"]?.jsonPrimitive?.content.orEmpty()

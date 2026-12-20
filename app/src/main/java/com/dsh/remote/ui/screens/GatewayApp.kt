@@ -1346,6 +1346,7 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
                                         cursorShapeFlow = vm.hostScreenCursorShape,
                                         statsFlow = vm.hostScreenStats,
                                         hostKey = live.entryId,
+                                        hostHome = live.hostHome,
                                         isUsageTabActive = vm.rightSidebarTab == "usage",
                                         streamRequested = vm.hostScreenStreamRequested,
                                         toggleBusy = vm.hostScreenToggleBusy,

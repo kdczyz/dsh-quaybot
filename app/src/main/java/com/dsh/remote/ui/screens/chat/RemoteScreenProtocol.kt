@@ -400,3 +400,105 @@ internal class RemoteScreenInputSession(
         send(RemoteInputEncoder.encodeText(text), false)
     }
 }
+
+/** 远端宿主机操作系统分类，用于自适应「显示所有窗口」「显示桌面」等快捷操作。 */
+internal enum class RemoteHostOs(
+    val storageValue: String,
+    val displayName: String,
+    val shortLabel: String,
+) {
+    AUTO("auto", "自动识别", "自动"),
+    WINDOWS("windows", "Windows", "Win"),
+    MACOS("macos", "macOS", "mac"),
+    LINUX("linux", "Linux", "Linux");
+
+    companion object {
+        fun fromStorage(raw: String?): RemoteHostOs =
+            entries.firstOrNull { it.storageValue.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+/** 跨平台系统快捷键集合（线上仍使用统一 X11 keysym 组合）。 */
+internal data class RemoteHostShortcutSet(
+    val os: RemoteHostOs,
+    val showAllWindowsCombo: String,
+    val showAllWindowsLabel: String,
+    val showDesktopCombo: String,
+    val showDesktopLabel: String,
+)
+
+/**
+ * 宿主机系统识别与快捷键自适应：
+ * - Windows：任务视图 `Win + Tab` (`super+Tab`)、显示桌面 `Win + D` (`super+d`)；
+ * - macOS：调度中心 `Ctrl + ↑` (`ctrl+Up`)、显示桌面 `F11` (`F11`)；
+ * - Linux：活动总览 `Super` (`Super_L`)、显示桌面 `Ctrl + Alt + D` (`ctrl+alt+d`)；
+ *   （覆盖 GNOME / Ubuntu / Debian / Fedora / MATE / Cinnamon / XFCE 等主流桌面默认键位）
+ */
+internal object RemoteHostShortcuts {
+    private val WINDOWS_PATH_REGEX = Regex("""^[A-Za-z]:[\\/]""")
+
+    /** 识别宿主机 OS；综合 platform、hello_ack.backend 与 hostHome，未识别时回退 [RemoteHostOs.WINDOWS]。 */
+    fun detectOs(
+        platform: String?,
+        hostHome: String? = null,
+        backend: String? = null,
+    ): RemoteHostOs {
+        val p = platform.orEmpty().trim().lowercase()
+        when {
+            // 必须先判 darwin，避免 "darwin" 误命中 "win" 子串。
+            p.contains("darwin") || p.contains("mac") || p.contains("osx") -> return RemoteHostOs.MACOS
+            p.contains("linux") || p.contains("ubuntu") || p.contains("debian") ||
+                p.contains("fedora") || p.contains("arch") || p.contains("centos") ||
+                p.contains("unix") || p.contains("freebsd") || p.contains("bsd") -> return RemoteHostOs.LINUX
+            p.contains("win") || p.contains("cygwin") || p.contains("mingw") -> return RemoteHostOs.WINDOWS
+        }
+        val b = backend.orEmpty().trim().lowercase()
+        when {
+            b.contains("x11") || b.contains("wayland") || b.contains("linux") -> return RemoteHostOs.LINUX
+            b.contains("darwin") || b.contains("macos") || b.contains("avfoundation") || b.contains("screencapturekit") -> return RemoteHostOs.MACOS
+            b.contains("dxgi") || b.contains("gdigrab") || b.contains("win") -> return RemoteHostOs.WINDOWS
+        }
+        val home = hostHome.orEmpty().trim()
+        when {
+            home.startsWith("/Users/") || home.equals("/Users", ignoreCase = true) -> return RemoteHostOs.MACOS
+            WINDOWS_PATH_REGEX.containsMatchIn(home) || home.startsWith("""\\""") -> return RemoteHostOs.WINDOWS
+            home.startsWith("/home/") || home == "/root" || home.startsWith("/root/") -> return RemoteHostOs.LINUX
+        }
+        return RemoteHostOs.WINDOWS
+    }
+
+    /** 综合用户手动覆盖与自动识别结果。 */
+    fun resolveOs(
+        override: RemoteHostOs,
+        platform: String?,
+        hostHome: String? = null,
+    ): RemoteHostOs = if (override == RemoteHostOs.AUTO) {
+        detectOs(platform, hostHome)
+    } else {
+        override
+    }
+
+    fun forOs(os: RemoteHostOs): RemoteHostShortcutSet = when (os) {
+        RemoteHostOs.MACOS -> RemoteHostShortcutSet(
+            os = RemoteHostOs.MACOS,
+            showAllWindowsCombo = "ctrl+Up",
+            showAllWindowsLabel = "Ctrl + ↑",
+            showDesktopCombo = "F11",
+            showDesktopLabel = "F11",
+        )
+        RemoteHostOs.LINUX -> RemoteHostShortcutSet(
+            os = RemoteHostOs.LINUX,
+            showAllWindowsCombo = "Super_L",
+            showAllWindowsLabel = "Super",
+            showDesktopCombo = "ctrl+alt+d",
+            showDesktopLabel = "Ctrl + Alt + D",
+        )
+        RemoteHostOs.WINDOWS, RemoteHostOs.AUTO -> RemoteHostShortcutSet(
+            os = RemoteHostOs.WINDOWS,
+            showAllWindowsCombo = "super+Tab",
+            showAllWindowsLabel = "Win + Tab",
+            showDesktopCombo = "super+d",
+            showDesktopLabel = "Win + D",
+        )
+    }
+}

@@ -21,6 +21,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -33,6 +37,7 @@ import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,10 +48,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -59,7 +69,9 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.FolderOpen
@@ -71,12 +83,24 @@ import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.KeyboardHide
+import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.SpaceDashboard
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -90,6 +114,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -114,6 +139,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -170,6 +197,7 @@ internal fun HostScreenSidebarCard(
     streamState: HostScreenStreamState,
     hostKey: String,
     isUsageTabActive: Boolean,
+    hostHome: String = "",
     streamRequested: Boolean = false,
     cursorPosFlow: StateFlow<HostScreenCursorPos> = rememberEmptyCursorPosFlow(),
     cursorShapeFlow: StateFlow<HostScreenCursorShape> = rememberEmptyCursorShapeFlow(),
@@ -235,10 +263,12 @@ internal fun HostScreenSidebarCard(
         }
     }
 
-    LaunchedEffect(sidebarPresence.rightVisible, isUsageTabActive) {
-        if (sidebarPresence.rightVisible && isUsageTabActive) {
-            onRefreshState()
-        }
+    LaunchedEffect(sidebarPresence, sidebarMotion, isUsageTabActive) {
+        if (!isUsageTabActive) return@LaunchedEffect
+        snapshotFlow { sidebarPresence.rightVisible && !sidebarMotion.moving }
+            .collect { ready ->
+                if (ready) onRefreshState()
+            }
     }
 
     // 开启侧边栏不再自动建立远程屏幕连接，仅在用户主动打开画面/横屏/浮窗/全屏时按需连接；
@@ -577,6 +607,8 @@ internal fun HostScreenSidebarCard(
     if (fullscreenOpen) {
         HostScreenFullscreenDialog(
             hostKey = hostKey,
+            hostPlatform = hostInfo?.platform.orEmpty(),
+            hostHome = hostHome,
             streamState = streamState,
             cursorPosFlow = cursorPosFlow,
             statsFlow = statsFlow,
@@ -702,8 +734,26 @@ internal fun HostScreenTextureSurface(
     )
 }
 
+/** 标准模式远程屏幕控制栏的 4 个核心操作，横竖屏顺序严格镜像对应。 */
+internal enum class HostScreenDockAction(val label: String) {
+    ALL_WINDOWS("所有窗口"),
+    SHOW_DESKTOP("显示桌面"),
+    KEYBOARD("键盘"),
+    ACTIONS("操作");
+
+    companion object {
+        /** 竖屏底部横排（左 → 右）：所有窗口 · 显示桌面 · 键盘 · 操作 */
+        val PORTRAIT_ORDER = listOf(ALL_WINDOWS, SHOW_DESKTOP, KEYBOARD, ACTIONS)
+
+        /** 横屏右侧竖排（上 → 下）：操作 · 键盘 · 显示桌面 · 所有窗口 */
+        val LANDSCAPE_ORDER = listOf(ACTIONS, KEYBOARD, SHOW_DESKTOP, ALL_WINDOWS)
+    }
+}
+
 private data class HostFullscreenParams(
     val hostKey: String,
+    val hostPlatform: String,
+    val hostHome: String,
     val streamState: HostScreenStreamState,
     val cursorPosFlow: StateFlow<HostScreenCursorPos>,
     val statsFlow: StateFlow<HostScreenStats>,
@@ -721,6 +771,8 @@ private data class HostFullscreenParams(
 @Composable
 private fun HostScreenFullscreenDialog(
     hostKey: String,
+    hostPlatform: String,
+    hostHome: String,
     streamState: HostScreenStreamState,
     cursorPosFlow: StateFlow<HostScreenCursorPos>,
     statsFlow: StateFlow<HostScreenStats>,
@@ -736,6 +788,8 @@ private fun HostScreenFullscreenDialog(
 ) {
     val latestParams = HostFullscreenParams(
         hostKey = hostKey,
+        hostPlatform = hostPlatform,
+        hostHome = hostHome,
         streamState = streamState,
         cursorPosFlow = cursorPosFlow,
         statsFlow = statsFlow,
@@ -773,6 +827,8 @@ private fun HostScreenFullscreenHost(
     useDialogFallback: Boolean,
 ) {
     val hostKey = params.hostKey
+    val hostPlatform = params.hostPlatform
+    val hostHome = params.hostHome
     val streamState = params.streamState
     val cursorPosFlow = params.cursorPosFlow
     val statsFlow = params.statsFlow
@@ -793,12 +849,19 @@ private fun HostScreenFullscreenHost(
     val layoutDirection = LocalLayoutDirection.current
     val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
 
     var isLandscape by remember { mutableStateOf(initialLandscape) }
     var inputMode by remember(hostKey) {
         mutableStateOf(VirtualScreenInputModeStore.load(context, "host:$hostKey"))
     }
-    var moreMenuExpanded by remember { mutableStateOf(false) }
+    val resolvedOs = remember(hostPlatform, hostHome, streamState.backend) {
+        RemoteHostShortcuts.detectOs(hostPlatform, hostHome, streamState.backend)
+    }
+    val shortcuts = remember(resolvedOs) {
+        RemoteHostShortcuts.forOs(resolvedOs)
+    }
+    var actionsPanelOpen by remember { mutableStateOf(false) }
 
     val screenW = streamState.width.coerceAtLeast(2)
     val screenH = streamState.height.coerceAtLeast(2)
@@ -830,6 +893,12 @@ private fun HostScreenFullscreenHost(
         }
     }
 
+    fun releasePendingDrag() {
+        gestureState.forceReleaseDrag { event ->
+            inputSession.pointer(event, screenW, screenH)
+        }
+    }
+
     fun sendKey(combo: String) {
         inputSession.key(combo)
     }
@@ -844,7 +913,58 @@ private fun HostScreenFullscreenHost(
         armedModifiers = emptySet()
     }
 
+    fun triggerAllWindows() {
+        if (!streamState.connected) return
+        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        releasePendingDrag()
+        if (!streamState.takenOver) onTakeover(true)
+        sendKey(shortcuts.showAllWindowsCombo)
+    }
+
+    fun triggerShowDesktop() {
+        if (!streamState.connected) return
+        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        releasePendingDrag()
+        if (!streamState.takenOver) onTakeover(true)
+        sendKey(shortcuts.showDesktopCombo)
+    }
+
+    fun toggleKeyboard() {
+        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        releasePendingDrag()
+        val keyboardUp = keyboardMode && imeVisible
+        if (keyboardUp) {
+            keyboardMode = false
+            softKeyboard?.hide()
+        } else {
+            actionsPanelOpen = false
+            keyboardMode = true
+            keyboardShowTick++
+        }
+    }
+
+    fun toggleRotation() {
+        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        releasePendingDrag()
+        actionsPanelOpen = false
+        isLandscape = !isLandscape
+    }
+
     val handleExitFullscreen = {
+        if (actionsPanelOpen) {
+            actionsPanelOpen = false
+        } else {
+            releasePendingDrag()
+            keyboardMode = false
+            armedModifiers = emptySet()
+            softKeyboard?.hide()
+            onDismiss()
+        }
+    }
+
+    val forceExitFullscreen = {
+        actionsPanelOpen = false
+        releasePendingDrag()
         keyboardMode = false
         armedModifiers = emptySet()
         softKeyboard?.hide()
@@ -877,8 +997,16 @@ private fun HostScreenFullscreenHost(
             onTakeover(true)
         }
     }
+    LaunchedEffect(streamState.connected, streamState.takenOver) {
+        if (!streamState.connected || !streamState.takenOver) {
+            gestureState.clearDragState()
+        }
+    }
     DisposableEffect(hostKey) {
-        onDispose { onRelease() }
+        onDispose {
+            releasePendingDrag()
+            onRelease()
+        }
     }
 
     LaunchedEffect(screenW, screenH) {
@@ -929,14 +1057,21 @@ private fun HostScreenFullscreenHost(
 
     fun selectInputMode(mode: VirtualScreenInputMode) {
         if (inputMode == mode) return
+        releasePendingDrag()
         inputMode = mode
         VirtualScreenInputModeStore.save(context, "host:$hostKey", mode)
+        // 切入虚拟指针模式时对齐服务端真实光标位置，避免指针跳回旧坐标。
+        if (mode == VirtualScreenInputMode.POINTER) {
+            val cur = cursorPosFlow.value
+            gestureState.setCursor(cur.x * screenW, cur.y * screenH, notify = false)
+        }
         gestureState.pointerVisual = PointerVisualState.IDLE
         gestureState.touchPoint = null
+        gestureState.resetTapHistory()
         hintToast = if (mode == VirtualScreenInputMode.TOUCH) {
-            "已切换「触控模式」：点按左键 · 滑动拖拽 · 长按右键 · 双指上下滚动"
+            "已切换「触控模式」：点按左键 · 滑动拖拽 · 长按/双指点右键 · 双指滚动"
         } else {
-            "已切换「虚拟指针」：滑动移指针（0.5×）· 单击左键 · 长按右键 · 长按滑动拖拽"
+            "已切换「虚拟指针」：滑动移指针 · 点按左键 · 长按/双指点右键 · 双击滑拖拽"
         }
     }
 
@@ -1085,25 +1220,46 @@ private fun HostScreenFullscreenHost(
 
         val cutoutInsets = WindowInsets.displayCutout
         val statusBarTopPx = WindowInsets.statusBars.getTop(density)
+        // 沉浸模式下 navigationBars 可能为 0，叠加 ignoringVisibility 确保底栏始终避开系统手势条/虚拟键。
+        val navBarBottomPx = maxOf(
+            WindowInsets.navigationBars.getBottom(density),
+            WindowInsets.navigationBarsIgnoringVisibility.getBottom(density),
+        )
         val safeCutoutLeftPx = cutoutInsets.getLeft(density, layoutDirection)
         val safeCutoutTopPx = cutoutInsets.getTop(density)
         val safeCutoutRightPx = cutoutInsets.getRight(density, layoutDirection)
         val safeCutoutBottomPx = cutoutInsets.getBottom(density)
 
+        val backdropColor = Color(0xFF040507)
+        val dockBgColor = Color(0xFF0E1117)
+        val dockBorderColor = Color.White.copy(alpha = 0.09f)
+        val hudCapsuleColor = Color(0xB3111622)
+        val hudCapsuleBorder = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.14f))
+        val codecTag = when {
+            streamState.fallbackLabel.isNotBlank() -> streamState.fallbackLabel
+            streamState.codecName.isNotBlank() -> "${streamState.codecName.uppercase()} ${if (streamState.isHardware) "HW" else "SW"}"
+            streamState.connected -> "协商中"
+            else -> "待连接"
+        }
+        val statusDotColor = when {
+            streamState.takenOver -> Color(0xFF34D399)
+            streamState.connected -> Color(0xFF60A5FA)
+            else -> Color(0xFF94A3B8)
+        }
+        val keyboardUp = keyboardMode && imeVisible
+        val showZoomReset by remember(gestureState) {
+            derivedStateOf { gestureState.zoom > 1.04f }
+        }
+
         Surface(
-            color = Color.Black,
+            color = backdropColor,
             modifier = Modifier.fillMaxSize(),
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black),
+                    .background(backdropColor),
             ) {
-                val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-                val viewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-                val vpWState by rememberUpdatedState(viewportW)
-                val vpHState by rememberUpdatedState(viewportH)
-
                 val cutoutBoundingRects = remember(
                     configuration.orientation,
                     constraints.maxWidth,
@@ -1125,7 +1281,7 @@ private fun HostScreenFullscreenHost(
                     safeInsetLeft = safeCutoutLeftPx,
                     safeInsetTop = safeCutoutTopPx,
                     safeInsetRight = safeCutoutRightPx,
-                    safeInsetBottom = safeCutoutBottomPx,
+                    safeInsetBottom = maxOf(safeCutoutBottomPx, navBarBottomPx),
                     statusBarTop = statusBarTopPx,
                     boundingRects = cutoutBoundingRects,
                     gapPx = hudGapPx,
@@ -1135,400 +1291,368 @@ private fun HostScreenFullscreenHost(
                 val hudEndDp = with(density) { hudInsetsPx.end.toDp() }
                 val hudBottomDp = with(density) { hudInsetsPx.bottom.toDp() }
 
-                LaunchedEffect(viewportW, viewportH) {
-                    gestureState.updateViewport(viewportW, viewportH)
-                }
-
-                // 全屏主交互画布：缩放/平移完全在 GPU graphicsLayer 与 Canvas draw 阶段读取，
-                // 避免捏合缩放期间重组整个全屏页面与 TextureView.setTransform 引发卡顿。
-                val showZoomReset by remember(gestureState) {
-                    derivedStateOf { gestureState.zoom > 1.04f }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .remoteScreenGestures(
-                            state = gestureState,
-                            inputMode = inputMode,
-                            takenOver = streamState.takenOver,
-                            connected = streamState.connected,
-                            screenRunning = streamState.connected,
-                            config = RemoteScreenGestureConfig(
-                                readOnlyHint = "",
-                            ),
-                            onInput = { event ->
-                                inputSession.pointer(event, screenW, screenH)
-                            },
-                            onHint = { hintToast = it },
-                        ),
-                ) {
-                    HostScreenZoomableViewport(
-                        gestureState = gestureState,
-                        viewportW = viewportW,
-                        viewportH = viewportH,
-                        screenW = screenW,
-                        screenH = screenH,
-                        isDsh1 = streamState.codecName.equals("dsh1", true),
-                        inputMode = inputMode,
-                        takenOver = streamState.takenOver,
-                        onAttachSurface = onAttachSurface,
-                        onDetachSurface = onDetachSurface,
-                    )
-                }
-
-                // —— HUD 控制栏：1:1 复刻 Bot 模式（竖屏顶部横排，横屏左侧竖排） ——
-                val hudCapsuleColor = Color(0x991C1F26)
-                val hudCapsuleBorder = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
-                val menuLabel = Color(0xFF9AA3B2)
-                val menuText = Color(0xFFF2F4F8)
-                val codecTag = when {
-                    streamState.fallbackLabel.isNotBlank() -> streamState.fallbackLabel
-                    streamState.codecName.isNotBlank() -> "${streamState.codecName.uppercase()} ${if (streamState.isHardware) "HW" else "SW"}"
-                    streamState.connected -> "协商中"
-                    else -> "待连接"
-                }
-
-                @Composable
-                fun KeyboardButton() {
-                    val keyboardUp = keyboardMode && imeVisible
-                    HudIconButton(
-                        icon = if (keyboardUp) Icons.Filled.KeyboardHide else Icons.Filled.Keyboard,
-                        description = "调起键盘（直接输入到画面）",
-                        active = keyboardUp,
-                        enabled = streamState.connected,
+                val videoPane: @Composable (Modifier) -> Unit = { paneModifier ->
+                    BoxWithConstraints(
+                        modifier = paneModifier
+                            .background(backdropColor)
+                            .clip(androidx.compose.ui.graphics.RectangleShape),
                     ) {
-                        if (keyboardUp) {
-                            keyboardMode = false
-                            softKeyboard?.hide()
-                        } else {
-                            keyboardMode = true
-                            keyboardShowTick++
-                        }
-                    }
-                }
+                        val paneW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                        val paneH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-                @Composable
-                fun RotateButton() {
-                    HudIconButton(
-                        icon = Icons.Filled.ScreenRotation,
-                        description = if (isLandscape) "切换竖屏" else "切换横屏",
-                        active = isLandscape,
-                    ) { isLandscape = !isLandscape }
-                }
-
-                @Composable
-                fun MoreButton() {
-                    Box {
-                        HudIconButton(icon = Icons.Filled.MoreHoriz, description = "更多操作") { moreMenuExpanded = true }
-                        DropdownMenu(
-                            expanded = moreMenuExpanded,
-                            onDismissRequest = { moreMenuExpanded = false },
-                            containerColor = Color(0xF21C2028),
-                            tonalElevation = 0.dp,
-                            shadowElevation = 12.dp,
-                            border = BorderStroke(1.dp, Color(0x26FFFFFF)),
-                            modifier = Modifier.width(248.dp),
-                        ) {
-                            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                                Text("操作模式", color = menuLabel, fontSize = 11.sp)
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(top = 8.dp),
-                                ) {
-                                    listOf(
-                                        VirtualScreenInputMode.TOUCH to "触控",
-                                        VirtualScreenInputMode.POINTER to "虚拟指针",
-                                    ).forEach { (value, label) ->
-                                        val picked = inputMode == value
-                                        Surface(
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = if (picked) Color(0xFF4D6BFE) else Color(0x1FFFFFFF),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .clickable {
-                                                    moreMenuExpanded = false
-                                                    selectInputMode(value)
-                                                },
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                color = if (picked) Color.White else Color(0xFFC7CDD8),
-                                                fontSize = 12.sp,
-                                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
-                                                textAlign = TextAlign.Center,
-                                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(
-                                    text = if (inputMode == VirtualScreenInputMode.TOUCH) {
-                                        "单击左键 · 滑动拖拽 · 长按右键 · 双指上下滚动 · 捏合缩放"
-                                    } else {
-                                        "滑动移动指针（0.5×）· 单击左键 · 长按右键 · 长按滑动拖拽 · 双指滚动/缩放"
-                                    },
-                                    color = menuLabel,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 15.sp,
-                                    modifier = Modifier.padding(top = 8.dp),
-                                )
-                            }
-                            Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
-                            Text("连接状态", color = menuLabel, fontSize = 11.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp))
-                            Text(
-                                text = "$codecTag · ${screenW}×${screenH}",
-                                color = menuText,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
-                            )
-                            Text(
-                                text = if (showDebugHud) "隐藏性能统计" else "显示性能统计",
-                                color = Color(0xFF93C5FD),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        moreMenuExpanded = false
-                                        showDebugHud = !showDebugHud
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                            if (showZoomReset) {
-                                Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
-                                Text(
-                                    text = "重置缩放 (${String.format("%.1fx", gestureState.zoom)})",
-                                    color = Color(0xFF93C5FD),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            moreMenuExpanded = false
-                                            gestureState.resetZoom()
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                )
-                            }
+                        LaunchedEffect(paneW, paneH) {
+                            gestureState.updateViewport(paneW, paneH)
                         }
-                    }
-                }
 
-                if (isLandscape) {
-                    Surface(
-                        shape = CircleShape,
-                        color = hudCapsuleColor,
-                        border = hudCapsuleBorder,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = hudStartDp),
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
-                        ) {
-                            HudIconButton(Icons.Filled.Close, "退出全屏", onClick = handleExitFullscreen)
-                            KeyboardButton()
-                            RotateButton()
-                            MoreButton()
-                        }
-                    }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter)
-                            .padding(top = hudTopDp, start = hudStartDp, end = hudEndDp),
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = hudCapsuleColor,
-                            border = hudCapsuleBorder,
+                        // 全屏主交互画布：缩放/平移完全在 GPU graphicsLayer 与 Canvas draw 阶段读取，
+                        // 避免捏合缩放期间重组整个全屏页面与 TextureView.setTransform 引发卡顿。
+                        Box(
                             modifier = Modifier
-                                .height(38.dp)
-                                .widthIn(max = 188.dp),
+                                .fillMaxSize()
+                                .remoteScreenGestures(
+                                    state = gestureState,
+                                    inputMode = inputMode,
+                                    takenOver = streamState.takenOver,
+                                    connected = streamState.connected,
+                                    screenRunning = streamState.connected,
+                                    config = RemoteScreenGestureConfig.forHostOs(
+                                        os = resolvedOs,
+                                        readOnlyHint = "",
+                                    ),
+                                    onInput = { event ->
+                                        inputSession.pointer(event, screenW, screenH)
+                                    },
+                                    onHint = { hintToast = it },
+                                ),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = 5.dp, end = 12.dp),
-                            ) {
-                                HudIconButton(Icons.Filled.Close, "退出全屏", onClick = handleExitFullscreen)
-                                Spacer(Modifier.width(4.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                streamState.takenOver -> Color(0xFF4ADE80)
-                                                streamState.connected -> Color(0xFF60A5FA)
-                                                else -> Color(0xFF9CA3AF)
-                                            },
-                                        ),
-                                )
-                                Spacer(Modifier.width(7.dp))
-                                Text(
-                                    text = "物理主屏幕 · ${if (streamState.takenOver) "操控中" else codecTag}",
-                                    color = Color.White,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            HostScreenZoomableViewport(
+                                gestureState = gestureState,
+                                viewportW = paneW,
+                                viewportH = paneH,
+                                screenW = screenW,
+                                screenH = screenH,
+                                isDsh1 = streamState.codecName.equals("dsh1", true),
+                                inputMode = inputMode,
+                                takenOver = streamState.takenOver,
+                                onAttachSurface = onAttachSurface,
+                                onDetachSurface = onDetachSurface,
+                            )
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        // —— 极简悬浮状态条（不遮挡主体画面，提供退出、连接状态与快速旋转） ——
+                        if (isLandscape) {
                             Surface(
                                 shape = CircleShape,
                                 color = hudCapsuleColor,
                                 border = hudCapsuleBorder,
-                                modifier = Modifier.height(38.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(top = maxOf(10.dp, hudTopDp), start = maxOf(10.dp, hudStartDp)),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
                                 ) {
-                                    KeyboardButton()
-                                    RotateButton()
-                                    MoreButton()
+                                    HudIconButton(Icons.Rounded.Close, "退出全屏", onClick = forceExitFullscreen)
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(horizontal = 3.dp)
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor),
+                                    )
+                                    HudIconButton(
+                                        icon = Icons.Rounded.ScreenRotation,
+                                        description = "切换竖屏",
+                                        active = false,
+                                        onClick = ::toggleRotation,
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.TopCenter)
+                                    .padding(
+                                        top = maxOf(10.dp, hudTopDp),
+                                        start = maxOf(12.dp, hudStartDp),
+                                        end = maxOf(12.dp, hudEndDp),
+                                    ),
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = hudCapsuleColor,
+                                    border = hudCapsuleBorder,
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .widthIn(max = 228.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(start = 4.dp, end = 12.dp),
+                                    ) {
+                                        HudIconButton(Icons.Rounded.Close, "退出全屏", onClick = forceExitFullscreen)
+                                        Spacer(Modifier.width(4.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(statusDotColor),
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            text = "物理主屏 · ${resolvedOs.displayName}",
+                                            color = Color(0xFFF1F5F9),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = CircleShape,
+                                    color = hudCapsuleColor,
+                                    border = hudCapsuleBorder,
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        HudIconButton(
+                                            icon = Icons.Rounded.ScreenRotation,
+                                            description = "切换横屏",
+                                            active = false,
+                                            onClick = ::toggleRotation,
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                }
 
-                if (showDebugHud) {
-                    HostScreenDebugHud(
-                        statsFlow = statsFlow,
-                        codecTag = codecTag,
-                        resolution = "${screenW}×${screenH}",
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = hudTopDp + 44.dp, end = maxOf(12.dp, hudEndDp)),
-                    )
-                }
+                        if (showDebugHud) {
+                            HostScreenDebugHud(
+                                statsFlow = statsFlow,
+                                codecTag = codecTag,
+                                resolution = "${screenW}×${screenH}",
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(
+                                        top = if (isLandscape) maxOf(10.dp, hudTopDp) else maxOf(10.dp, hudTopDp) + 46.dp,
+                                        end = if (isLandscape) 10.dp else maxOf(12.dp, hudEndDp),
+                                    ),
+                            )
+                        }
 
-                // 缩放大于 1.0x 时显示快速复位角标
-                if (showZoomReset && !keyboardMode) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = hudCapsuleColor,
-                        border = hudCapsuleBorder,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .navigationBarsPadding()
-                            .padding(end = maxOf(14.dp, hudEndDp), bottom = maxOf(16.dp, hudBottomDp))
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { gestureState.resetZoom() },
-                    ) {
-                        Text(
-                            text = "${String.format("%.1fx", gestureState.zoom)} · 复位",
-                            color = Color.White,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                        )
-                    }
-                }
+                        // 缩放大于 1.04x 时在画面右下角显示轻盈复位胶囊
+                        if (showZoomReset && !keyboardMode) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = hudCapsuleColor,
+                                border = hudCapsuleBorder,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 12.dp, bottom = 12.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { gestureState.resetZoom() },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.RestartAlt,
+                                        contentDescription = null,
+                                        tint = Color(0xFF93C5FD),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = String.format("%.1fx · 复位", gestureState.zoom),
+                                        color = Color(0xFFF1F5F9),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
 
-                // 隐藏直连输入 EditText
-                AndroidView(
-                    factory = { ctx ->
-                        ImeAnchorEditText(ctx).apply {
-                            onCommittedText = { newText ->
-                                if (keyboardMode && streamState.connected) {
-                                    val old = directSynced
-                                    for (op in diffDirectInput(old, newText)) {
-                                        when (op) {
-                                            is DirectInputOp.Key -> sendKey(op.combo)
-                                            is DirectInputOp.Text -> sendDirectText(op.text)
+                        // 隐藏直连输入 EditText
+                        AndroidView(
+                            factory = { ctx ->
+                                ImeAnchorEditText(ctx).apply {
+                                    onCommittedText = { newText ->
+                                        if (keyboardMode && streamState.connected) {
+                                            val old = directSynced
+                                            for (op in diffDirectInput(old, newText)) {
+                                                when (op) {
+                                                    is DirectInputOp.Key -> sendKey(op.combo)
+                                                    is DirectInputOp.Text -> sendDirectText(op.text)
+                                                }
+                                            }
+                                            val trimmed = trimDirectField(newText)
+                                            if (trimmed != null) {
+                                                directSynced = trimmed
+                                                replaceTextSilently(trimmed)
+                                            } else {
+                                                directSynced = newText
+                                            }
                                         }
                                     }
-                                    val trimmed = trimDirectField(newText)
-                                    if (trimmed != null) {
-                                        directSynced = trimmed
-                                        replaceTextSilently(trimmed)
-                                    } else {
-                                        directSynced = newText
+                                    onBackspaceAtStart = {
+                                        if (keyboardMode && streamState.connected) {
+                                            sendKey("BackSpace")
+                                        }
                                     }
-                                }
-                            }
-                            onBackspaceAtStart = {
-                                if (keyboardMode && streamState.connected) {
-                                    sendKey("BackSpace")
-                                }
-                            }
-                            onRemoteCombo = { combo ->
-                                if (keyboardMode && streamState.connected) {
-                                    sendKey(combo)
-                                }
-                            }
-                        }.also { imeAnchor = it }
-                    },
-                    modifier = Modifier.size(1.dp).align(Alignment.BottomStart),
-                )
+                                    onRemoteCombo = { combo ->
+                                        if (keyboardMode && streamState.connected) {
+                                            sendKey(combo)
+                                        }
+                                    }
+                                }.also { imeAnchor = it }
+                            },
+                            modifier = Modifier.size(1.dp).align(Alignment.BottomStart),
+                        )
 
-                // 键盘模式下悬在软键盘上方的一行常用功能键
-                AnimatedVisibility(
-                    visible = keyboardMode,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(
-                            start = hudStartDp,
-                            end = hudEndDp,
-                            bottom = maxOf(8.dp, hudBottomDp),
-                        ),
-                ) {
-                    RemoteKeyToolbar(
-                        armedModifiers = armedModifiers,
-                        onToggleModifier = { modifierKey ->
-                            armedModifiers = RemoteModifierState(armedModifiers).toggled(modifierKey).active
-                        },
-                        onKey = { tapRemoteKey(it) },
-                        onCollapse = {
-                            keyboardMode = false
-                            softKeyboard?.hide()
-                        },
-                    )
+                        // 键盘模式下悬在软键盘上方的一行常用功能键
+                        AnimatedVisibility(
+                            visible = keyboardMode,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .imePadding()
+                                .padding(
+                                    start = if (isLandscape) hudStartDp else 8.dp,
+                                    end = 8.dp,
+                                    bottom = 8.dp,
+                                ),
+                        ) {
+                            RemoteKeyToolbar(
+                                armedModifiers = armedModifiers,
+                                onToggleModifier = { modifierKey ->
+                                    armedModifiers = RemoteModifierState(armedModifiers).toggled(modifierKey).active
+                                },
+                                onKey = { tapRemoteKey(it) },
+                                onCollapse = {
+                                    keyboardMode = false
+                                    softKeyboard?.hide()
+                                },
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = !hintToast.isNullOrBlank(),
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(
+                                    bottom = if (keyboardMode) 58.dp else 14.dp,
+                                    start = maxOf(16.dp, hudStartDp),
+                                    end = 16.dp,
+                                ),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xE0141923),
+                                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
+                            ) {
+                                Text(
+                                    text = hintToast.orEmpty(),
+                                    color = Color(0xFFF1F5F9),
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+
+                        // —— 「操作」面板挂在视频区内：竖屏停靠在底栏正上方，横屏贴靠右侧栏左侧，绝不遮挡 4 个核心按钮 ——
+                        HostScreenActionsOverlay(
+                            visible = actionsPanelOpen,
+                            isLandscape = isLandscape,
+                            inputMode = inputMode,
+                            resolvedOs = resolvedOs,
+                            codecTag = codecTag,
+                            resolution = "${screenW}×${screenH}",
+                            takenOver = streamState.takenOver,
+                            connected = streamState.connected,
+                            showDebugHud = showDebugHud,
+                            zoom = gestureState.zoom,
+                            showZoomReset = showZoomReset,
+                            onDismiss = { actionsPanelOpen = false },
+                            onSelectInputMode = {
+                                actionsPanelOpen = false
+                                selectInputMode(it)
+                            },
+                            onToggleRotation = ::toggleRotation,
+                            onResetZoom = {
+                                actionsPanelOpen = false
+                                gestureState.resetZoom()
+                            },
+                            onToggleDebugHud = {
+                                showDebugHud = !showDebugHud
+                            },
+                            onExitFullscreen = forceExitFullscreen,
+                        )
+                    }
                 }
 
-                AnimatedVisibility(
-                    visible = !hintToast.isNullOrBlank(),
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(
-                            bottom = maxOf(26.dp, hudBottomDp + 12.dp),
-                            start = maxOf(20.dp, hudStartDp),
-                            end = maxOf(20.dp, hudEndDp),
-                        ),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color(0xCC1E2430),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                    ) {
-                        Text(
-                            text = hintToast.orEmpty(),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                // —— 核心控制栏：竖屏底部横排（所有窗口/显示桌面/键盘/操作），横屏右侧竖排（操作/键盘/显示桌面/所有窗口） ——
+                if (isLandscape) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        videoPane(Modifier.weight(1f).fillMaxHeight())
+                        HostScreenControlDock(
+                            isLandscape = true,
+                            backgroundColor = dockBgColor,
+                            dividerColor = dockBorderColor,
+                            enabled = streamState.connected,
+                            keyboardActive = keyboardUp,
+                            actionsActive = actionsPanelOpen,
+                            endInsetDp = maxOf(0.dp, hudEndDp - 4.dp),
+                            topInsetDp = maxOf(8.dp, hudTopDp),
+                            bottomInsetDp = maxOf(8.dp, hudBottomDp),
+                            onAllWindows = ::triggerAllWindows,
+                            onShowDesktop = ::triggerShowDesktop,
+                            onKeyboard = ::toggleKeyboard,
+                            onActions = {
+                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                releasePendingDrag()
+                                actionsPanelOpen = !actionsPanelOpen
+                            },
                         )
+                    }
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        videoPane(Modifier.weight(1f).fillMaxWidth())
+                        if (!keyboardUp) {
+                            HostScreenControlDock(
+                                isLandscape = false,
+                                backgroundColor = dockBgColor,
+                                dividerColor = dockBorderColor,
+                                enabled = streamState.connected,
+                                keyboardActive = keyboardUp,
+                                actionsActive = actionsPanelOpen,
+                                endInsetDp = 0.dp,
+                                topInsetDp = 0.dp,
+                                bottomInsetDp = maxOf(16.dp, hudBottomDp),
+                                onAllWindows = ::triggerAllWindows,
+                                onShowDesktop = ::triggerShowDesktop,
+                                onKeyboard = ::toggleKeyboard,
+                                onActions = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                    releasePendingDrag()
+                                    actionsPanelOpen = !actionsPanelOpen
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -1547,6 +1671,530 @@ private fun HostScreenFullscreenHost(
         }
     } else {
         fullscreenContent()
+    }
+}
+
+/**
+ * 标准模式全屏控制栏（参考横竖屏布局重构美化）：
+ * - 竖屏：底部横排 `所有窗口 · 显示桌面 · 键盘 · 操作`
+ * - 横屏：右侧竖排 `操作 · 键盘 · 显示桌面 · 所有窗口`
+ * - 统一深石板底色 + 0.5dp 发丝分隔线 + 单行文本保证 + ≥48dp 触控热区。
+ */
+@Composable
+private fun HostScreenControlDock(
+    isLandscape: Boolean,
+    backgroundColor: Color,
+    dividerColor: Color,
+    enabled: Boolean,
+    keyboardActive: Boolean,
+    actionsActive: Boolean,
+    endInsetDp: androidx.compose.ui.unit.Dp,
+    topInsetDp: androidx.compose.ui.unit.Dp,
+    bottomInsetDp: androidx.compose.ui.unit.Dp,
+    onAllWindows: () -> Unit,
+    onShowDesktop: () -> Unit,
+    onKeyboard: () -> Unit,
+    onActions: () -> Unit,
+) {
+    val actions = if (isLandscape) HostScreenDockAction.LANDSCAPE_ORDER else HostScreenDockAction.PORTRAIT_ORDER
+
+    @Composable
+    fun renderItem(action: HostScreenDockAction, itemModifier: Modifier) {
+        when (action) {
+            HostScreenDockAction.ALL_WINDOWS -> HostScreenDockItem(
+                icon = Icons.Rounded.SpaceDashboard,
+                label = action.label,
+                active = false,
+                enabled = enabled,
+                onClick = onAllWindows,
+                modifier = itemModifier,
+            )
+            HostScreenDockAction.SHOW_DESKTOP -> HostScreenDockItem(
+                icon = Icons.Rounded.DesktopWindows,
+                label = action.label,
+                active = false,
+                enabled = enabled,
+                onClick = onShowDesktop,
+                modifier = itemModifier,
+            )
+            HostScreenDockAction.KEYBOARD -> HostScreenDockItem(
+                icon = if (keyboardActive) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
+                label = action.label,
+                active = keyboardActive,
+                enabled = enabled,
+                onClick = onKeyboard,
+                modifier = itemModifier,
+            )
+            HostScreenDockAction.ACTIONS -> HostScreenDockItem(
+                icon = Icons.Rounded.Tune,
+                label = action.label,
+                active = actionsActive,
+                enabled = true,
+                onClick = onActions,
+                modifier = itemModifier,
+            )
+        }
+    }
+
+    if (isLandscape) {
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .background(backgroundColor),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(0.6.dp)
+                    .background(dividerColor),
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(78.dp + endInsetDp)
+                    .padding(top = topInsetDp, bottom = bottomInsetDp, end = endInsetDp),
+            ) {
+                actions.forEach { action ->
+                    renderItem(
+                        action = action,
+                        itemModifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(backgroundColor),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.6.dp)
+                    .background(dividerColor),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = 8.dp,
+                        end = 8.dp,
+                        top = 6.dp,
+                        bottom = bottomInsetDp,
+                    ),
+            ) {
+                actions.forEach { action ->
+                    renderItem(
+                        action = action,
+                        itemModifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 66.dp)
+                            .padding(horizontal = 2.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostScreenDockItem(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = Color(0xFF4D6BFE)
+    val iconBg = when {
+        active -> accent
+        else -> Color.White.copy(alpha = if (enabled) 0.055f else 0.025f)
+    }
+    val iconTint = when {
+        !enabled -> Color(0xFF5A6577)
+        active -> Color.White
+        else -> Color(0xFFE2E8F0)
+    }
+    val textColor = when {
+        !enabled -> Color(0xFF5A6577)
+        active -> Color(0xFFFFFFFF)
+        else -> Color(0xFFC5CEE0)
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.16f)),
+                onClick = onClick,
+            )
+            .padding(vertical = 6.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(width = 44.dp, height = 32.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(iconBg),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 11.5.sp,
+            lineHeight = 14.sp,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * 美化后的标准模式「操作」浮层：
+ * - 挂在视频区内部，竖屏停靠在底部 4 按钮上方，横屏贴靠右侧 4 按钮左侧，绝不遮挡控制栏；
+ * - 使用不透明深色表面，避免底层内容透影干扰。
+ */
+@Composable
+private fun HostScreenActionsOverlay(
+    visible: Boolean,
+    isLandscape: Boolean,
+    inputMode: VirtualScreenInputMode,
+    resolvedOs: RemoteHostOs,
+    codecTag: String,
+    resolution: String,
+    takenOver: Boolean,
+    connected: Boolean,
+    showDebugHud: Boolean,
+    zoom: Float,
+    showZoomReset: Boolean,
+    onDismiss: () -> Unit,
+    onSelectInputMode: (VirtualScreenInputMode) -> Unit,
+    onToggleRotation: () -> Unit,
+    onResetZoom: () -> Unit,
+    onToggleDebugHud: () -> Unit,
+    onExitFullscreen: () -> Unit,
+) {
+    val sheetBg = Color(0xFF131720)
+    val sheetBorder = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f))
+    val cardBg = Color.White.copy(alpha = 0.055f)
+    val labelMuted = Color(0xFF94A3B8)
+    val textPrimary = Color(0xFFF1F5F9)
+    val accent = Color(0xFF4D6BFE)
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = if (isLandscape) {
+                fadeIn() + slideInHorizontally { it / 2 }
+            } else {
+                fadeIn() + slideInVertically { it / 2 }
+            },
+            exit = if (isLandscape) {
+                fadeOut() + slideOutHorizontally { it / 2 }
+            } else {
+                fadeOut() + slideOutVertically { it / 2 }
+            },
+            modifier = if (isLandscape) {
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp, top = 12.dp, bottom = 12.dp)
+            } else {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            },
+        ) {
+            Surface(
+                shape = if (isLandscape) {
+                    RoundedCornerShape(20.dp)
+                } else {
+                    RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+                },
+                color = sheetBg,
+                border = sheetBorder,
+                shadowElevation = 18.dp,
+                modifier = (if (isLandscape) {
+                    Modifier.width(300.dp)
+                } else {
+                    Modifier.fillMaxWidth()
+                }).clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            start = 18.dp,
+                            end = 18.dp,
+                            top = if (isLandscape) 14.dp else 10.dp,
+                            bottom = 14.dp,
+                        ),
+                ) {
+                    if (!isLandscape) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(bottom = 12.dp)
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.22f)),
+                        )
+                    }
+
+                    // 标题行
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "屏幕操作",
+                            color = textPrimary,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(accent.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                        ) {
+                            Text(
+                                text = resolvedOs.displayName,
+                                color = Color(0xFF93C5FD),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        HudIconButton(
+                            icon = Icons.Rounded.Close,
+                            description = "收起面板",
+                            onClick = onDismiss,
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    // 操作模式
+                    Text("操作模式", color = labelMuted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(cardBg)
+                            .padding(4.dp),
+                    ) {
+                        listOf(
+                            Triple(VirtualScreenInputMode.TOUCH, "触控模式", Icons.Rounded.TouchApp),
+                            Triple(VirtualScreenInputMode.POINTER, "虚拟指针", Icons.Rounded.Mouse),
+                        ).forEach { (value, label, icon) ->
+                            val picked = inputMode == value
+                            Row(
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (picked) accent else Color.Transparent)
+                                    .clickable { onSelectInputMode(value) }
+                                    .padding(horizontal = 8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (picked) Color.White else Color(0xFFB8C2D4),
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = label,
+                                    color = if (picked) Color.White else Color(0xFFCBD5E1),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (inputMode == VirtualScreenInputMode.TOUCH) {
+                            "点按左键 · 双击 · 滑动拖拽 · 长按/双指点右键 · 双指滚动/缩放"
+                        } else {
+                            "滑动移指针 · 点按左键 · 长按/双指点右键 · 双击滑或长按滑拖拽"
+                        },
+                        color = labelMuted,
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))
+                    Spacer(Modifier.height(10.dp))
+
+                    // 显示与连接控制行
+                    HostScreenActionRow(
+                        icon = Icons.Rounded.ScreenRotation,
+                        title = if (isLandscape) "切换竖屏" else "切换横屏",
+                        trailing = null,
+                        onClick = onToggleRotation,
+                    )
+                    if (showZoomReset) {
+                        HostScreenActionRow(
+                            icon = Icons.Rounded.RestartAlt,
+                            title = "复位画面缩放",
+                            trailing = String.format("%.1fx", zoom),
+                            onClick = onResetZoom,
+                        )
+                    }
+                    HostScreenActionRow(
+                        icon = Icons.Rounded.Speed,
+                        title = "性能统计浮层",
+                        trailing = if (showDebugHud) "已开启" else "已关闭",
+                        trailingColor = if (showDebugHud) Color(0xFF60A5FA) else labelMuted,
+                        onClick = onToggleDebugHud,
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(cardBg)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        takenOver -> Color(0xFF34D399)
+                                        connected -> Color(0xFF60A5FA)
+                                        else -> Color(0xFF94A3B8)
+                                    },
+                                ),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (takenOver) "已接管" else if (connected) "已连接" else "待连接",
+                            color = textPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "$codecTag · $resolution",
+                            color = labelMuted,
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    HostScreenActionRow(
+                        icon = Icons.AutoMirrored.Rounded.ExitToApp,
+                        title = "退出全屏",
+                        iconTint = Color(0xFFF87171),
+                        titleColor = Color(0xFFFCA5A5),
+                        trailing = null,
+                        onClick = onExitFullscreen,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostScreenActionRow(
+    icon: ImageVector,
+    title: String,
+    trailing: String?,
+    onClick: () -> Unit,
+    iconTint: Color = Color(0xFFCBD5E1),
+    titleColor: Color = Color(0xFFE2E8F0),
+    trailingColor: Color = Color(0xFF94A3B8),
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = title,
+            color = titleColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        if (!trailing.isNullOrBlank()) {
+            Text(
+                text = trailing,
+                color = trailingColor,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+            )
+        }
     }
 }
 

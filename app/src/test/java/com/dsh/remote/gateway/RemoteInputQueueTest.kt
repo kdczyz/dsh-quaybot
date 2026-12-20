@@ -85,6 +85,61 @@ class RemoteInputQueueTest {
         pump.close()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `failed discrete event is retried once and does not stall later events`() = runTest {
+        val attempts = mutableListOf<String>()
+        var failUpOnce = true
+        val pump = RemoteInputPump(this, minIntervalMs = 10L, maxEntries = 16) { text ->
+            attempts += text
+            if (text == "up" && failUpOnce) {
+                failUpOnce = false
+                false
+            } else {
+                true
+            }
+        }
+        pump.enqueue("down", coalesce = false)
+        pump.enqueue("up", coalesce = false)
+        pump.enqueue("release", coalesce = false)
+
+        runCurrent()
+        assertEquals(listOf("down"), attempts)
+        advanceTimeBy(10L)
+        runCurrent()
+        assertEquals(listOf("down", "up"), attempts)
+        advanceTimeBy(10L)
+        runCurrent()
+        assertEquals(listOf("down", "up", "up"), attempts)
+        advanceTimeBy(10L)
+        runCurrent()
+        assertEquals(listOf("down", "up", "up", "release"), attempts)
+        pump.close()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `failed coalesced move does not stall subsequent mouseup`() = runTest {
+        val attempts = mutableListOf<String>()
+        val pump = RemoteInputPump(this, minIntervalMs = 10L, maxEntries = 16) { text ->
+            attempts += text
+            text != "move"
+        }
+        pump.enqueue("m0", coalesce = true)
+        pump.enqueue("move", coalesce = true)
+        pump.enqueue("up", coalesce = false)
+
+        runCurrent()
+        assertEquals(listOf("m0"), attempts)
+        advanceTimeBy(10L)
+        runCurrent()
+        assertEquals(listOf("m0", "move"), attempts)
+        advanceTimeBy(10L)
+        runCurrent()
+        assertEquals(listOf("m0", "move", "up"), attempts)
+        pump.close()
+    }
+
     @Test
     fun `closed pump ignores further input`() {
         var calls = 0

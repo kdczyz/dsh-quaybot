@@ -15,14 +15,18 @@ import kotlinx.coroutines.launch
  *   避免远端出现「鼠标键卡住」。
  */
 internal class RemoteInputQueue(private val maxEntries: Int = 128) {
-    private data class Entry(val text: String, val coalesce: Boolean)
+    internal data class Entry(
+        val text: String,
+        val coalesce: Boolean,
+        val retriesLeft: Int = if (coalesce) 0 else 1,
+    )
 
     private val entries = ArrayDeque<Entry>()
 
     @Synchronized
     fun enqueue(text: String, coalesce: Boolean) {
         if (coalesce && entries.isNotEmpty() && entries.last().coalesce) {
-            entries[entries.size - 1] = Entry(text, true)
+            entries[entries.size - 1] = Entry(text, coalesce = true, retriesLeft = 0)
             return
         }
         entries.addLast(Entry(text, coalesce))
@@ -31,6 +35,14 @@ internal class RemoteInputQueue(private val maxEntries: Int = 128) {
             if (moveIdx >= 0) entries.removeAt(moveIdx) else entries.removeFirst()
         }
     }
+
+    @Synchronized
+    internal fun requeueFront(entry: Entry) {
+        entries.addFirst(entry)
+    }
+
+    @Synchronized
+    internal fun pollEntry(): Entry? = entries.removeFirstOrNull()
 
     @Synchronized
     fun poll(): String? = entries.removeFirstOrNull()?.text
@@ -70,15 +82,27 @@ internal class RemoteInputPump(
     }
 
     private fun pump() {
-        val next: String
+        val next: RemoteInputQueue.Entry
         synchronized(lock) {
             if (closed || inFlight) return
-            next = queue.poll() ?: return
+            next = queue.pollEntry() ?: return
             inFlight = true
         }
-        val sent = runCatching { send(next) }.getOrDefault(false)
+        val sent = runCatching { send(next.text) }.getOrDefault(false)
         if (!sent) {
-            synchronized(lock) { inFlight = false }
+            if (!closed && !next.coalesce && next.retriesLeft > 0) {
+                queue.requeueFront(next.copy(retriesLeft = next.retriesLeft - 1))
+            }
+            if (closed || !queue.hasPending()) {
+                synchronized(lock) { inFlight = false }
+                return
+            }
+            // 某条事件发送失败时不能卡死队列，延后一个间隔继续排空（并对关键离散事件重试一次）。
+            scope.launch {
+                delay(minIntervalMs)
+                synchronized(lock) { inFlight = false }
+                if (!closed) pump()
+            }
             return
         }
         scope.launch {
