@@ -47,6 +47,26 @@ object DshCards {
     /** 一个可选项。 */
     data class Option(val label: String, val description: String = "")
 
+    /**
+     * 审批类提问（`intent.kind == "approval"`）的展示与作答协议。
+     *
+     * 典型来源：Computer Use 的「允许智能体操作此应用」授权卡（问题 id = `cua-app-access`）。
+     * 选项 label 是回答值（英文固定串），`display*` 才是给人看的本地化文案，
+     * `subjectIcon` 是 Host 给出的 PNG data URL（≤64KB），`subjectName` 是应用名。
+     */
+    data class ApprovalInfo(
+        val approve: String,
+        val reject: String,
+        val rememberApprove: String? = null,
+        val rememberReject: String? = null,
+        val subjectName: String = "",
+        val subjectIcon: String = "",
+        val displayQuestion: String = "",
+        val displayDetail: String = "",
+        val displayApprove: String = "",
+        val isCuaAppAccess: Boolean = false,
+    )
+
     /** 一个提问项（userQuestions / actionCards 的 details 都归约到这里）。 */
     data class Question(
         val id: String,
@@ -55,6 +75,8 @@ object DshCards {
         val detail: String = "",
         val options: List<Option> = emptyList(),
         val multiSelect: Boolean = false,
+        /** 非空表示这是审批型提问（固定动作、无自由输入）；按 approve/reject/remember 作答。 */
+        val approval: ApprovalInfo? = null,
     )
 
     /** 一张待回答/待决策的卡片。 */
@@ -151,19 +173,129 @@ object DshCards {
 
     private fun JsonObject?.arr(key: String): JsonArray? = this?.get(key) as? JsonArray
 
+    /** 从本地化对象 `{ en, zh, ja… }`（或单个字符串）里按系统语言取文案。 */
+    private fun JsonObject?.localized(key: String): String {
+        val v = this?.get(key) ?: return ""
+        if (v is JsonPrimitive) return if (v.isString) v.content else ""
+        val obj = v as? JsonObject ?: return ""
+        val locale = runCatching { java.util.Locale.getDefault() }.getOrNull()
+        val candidates = buildList {
+            if (locale != null) {
+                add(locale.toLanguageTag())
+                add(locale.language)
+            }
+            add("zh")
+            add("en")
+        }
+        for (k in candidates) {
+            obj.s(k)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        for ((_, e) in obj) {
+            if (e is JsonPrimitive && e.isString && e.content.isNotBlank()) return e.content
+        }
+        return ""
+    }
+
+    /** 从 `intent`（wire 原始结构）或缓存里的 `approval` 快照构造审批信息。 */
+    private fun buildApproval(
+        id: String,
+        question: JsonObject,
+        options: List<Option>,
+        intent: JsonObject?,
+    ): ApprovalInfo? {
+        val isCua = id == "cua-app-access"
+        val intentApproval = intent?.s("kind") == "approval"
+        if (!intentApproval && !isCua) return null
+        val labels = options.map { it.label }
+        val approve = intent?.s("approve")?.takeIf { it.isNotBlank() }
+            ?: labels.firstOrNull { it.equals("Allow for this session", ignoreCase = true) }
+            ?: "Allow for this session"
+        val reject = intent?.s("reject")?.takeIf { it.isNotBlank() }
+            ?: labels.firstOrNull { it.equals("Deny", ignoreCase = true) }
+            ?: "Deny"
+        val remember = intent?.get("remember") as? JsonObject
+        val rememberApprove = remember?.s("approve")?.takeIf { it.isNotBlank() }
+            ?: labels.firstOrNull { it.equals("Always allow", ignoreCase = true) }
+        val rememberReject = remember?.s("reject")?.takeIf { it.isNotBlank() }
+            ?: labels.firstOrNull { it.equals("Always deny", ignoreCase = true) }
+        val subject = intent?.get("subject") as? JsonObject
+        val display = intent?.get("display") as? JsonObject
+        val subjectName = subject.s("name")?.takeIf { it.isNotBlank() }
+            ?: appNameFromQuestion(question.s("question").orEmpty())
+        val displayQuestion = display.localized("question")
+        val displayDetail = display.localized("detail")
+        val displayApprove = display.localized("approve")
+        return ApprovalInfo(
+            approve = approve,
+            reject = reject,
+            rememberApprove = rememberApprove,
+            rememberReject = rememberReject,
+            subjectName = subjectName,
+            subjectIcon = subject.s("icon").orEmpty(),
+            displayQuestion = displayQuestion,
+            displayDetail = displayDetail,
+            displayApprove = displayApprove,
+            isCuaAppAccess = isCua,
+        )
+    }
+
+    /** 投影里没有 intent 时，从英文问句尾部抽应用名：`… control QQ?` → `QQ`。 */
+    private fun appNameFromQuestion(question: String): String {
+        val q = question.trim()
+        if (q.isEmpty()) return ""
+        val m = Regex("""\bcontrol\s+(.+?)\s*[?？]?$""", RegexOption.IGNORE_CASE).find(q)
+        val raw = m?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        return raw.takeIf { it.isNotEmpty() && it.length <= 40 && !it.contains("this app", true) }.orEmpty()
+    }
+
+    /** 从缓存快照（encodeCard 写回的 `approval` 对象）还原审批信息。 */
+    private fun storedApproval(o: JsonObject): ApprovalInfo? {
+        val a = o["approval"] as? JsonObject ?: return null
+        val approve = a.s("approve") ?: return null
+        return ApprovalInfo(
+            approve = approve,
+            reject = a.s("reject") ?: "Deny",
+            rememberApprove = a.s("rememberApprove"),
+            rememberReject = a.s("rememberReject"),
+            subjectName = a.s("subjectName").orEmpty(),
+            subjectIcon = a.s("subjectIcon").orEmpty(),
+            displayQuestion = a.s("displayQuestion").orEmpty(),
+            displayDetail = a.s("displayDetail").orEmpty(),
+            displayApprove = a.s("displayApprove").orEmpty(),
+            isCuaAppAccess = a.b("isCuaAppAccess"),
+        )
+    }
+
+    private fun encodeApproval(a: ApprovalInfo): JsonObject = kotlinx.serialization.json.buildJsonObject {
+        put("approve", JsonPrimitive(a.approve))
+        put("reject", JsonPrimitive(a.reject))
+        a.rememberApprove?.let { put("rememberApprove", JsonPrimitive(it)) }
+        a.rememberReject?.let { put("rememberReject", JsonPrimitive(it)) }
+        if (a.subjectName.isNotEmpty()) put("subjectName", JsonPrimitive(a.subjectName))
+        if (a.subjectIcon.isNotEmpty()) put("subjectIcon", JsonPrimitive(a.subjectIcon))
+        if (a.displayQuestion.isNotEmpty()) put("displayQuestion", JsonPrimitive(a.displayQuestion))
+        if (a.displayDetail.isNotEmpty()) put("displayDetail", JsonPrimitive(a.displayDetail))
+        if (a.displayApprove.isNotEmpty()) put("displayApprove", JsonPrimitive(a.displayApprove))
+        put("isCuaAppAccess", JsonPrimitive(a.isCuaAppAccess))
+    }
+
     /** 解析一个 question 项（新协议多选字段是 multiSelect，工具参数里是 multi_select）。 */
     fun parseQuestion(o: JsonObject): Question {
         val opts = (o.arr("options") ?: JsonArray(emptyList())).mapNotNull { raw ->
             val oo = raw as? JsonObject ?: return@mapNotNull null
             Option(oo.s("label") ?: "", oo.s("description") ?: "")
         }
+        val id = o.s("id") ?: ""
+        val intent = o["intent"] as? JsonObject
+        val approval = storedApproval(o) ?: buildApproval(id, o, opts, intent)
         return Question(
-            id = o.s("id") ?: "",
+            id = id,
             question = o.s("question") ?: "",
             header = o.s("header") ?: "",
             detail = o.s("detail") ?: "",
             options = opts,
             multiSelect = o.b("multiSelect") || o.b("multi_select"),
+            approval = approval,
         )
     }
 
@@ -394,6 +526,7 @@ object DshCards {
                                 }
                             })
                         }
+                        q.approval?.let { put("approval", encodeApproval(it)) }
                     })
                 }
             })

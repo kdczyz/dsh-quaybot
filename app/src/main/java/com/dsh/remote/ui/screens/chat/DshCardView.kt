@@ -1,6 +1,7 @@
 package com.dsh.remote.ui.screens.chat
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,7 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,7 +93,23 @@ fun DshCardView(
     val successCol = if (light) Color(0xFF1A7F4B) else Color(0xFF4CC38A)
     val dangerCol = if (light) Color(0xFFB3261E) else Color(0xFFFF8A80)
 
-    val isApproval = card.kind == DshCards.Kind.APPROVAL || card.kind == DshCards.Kind.ACTION_CARD
+    // 审批型提问（intent.kind == "approval"，例如 Computer Use 的应用授权卡）走专用卡片：
+    // app 图标 + 应用名 + 风险提示 + 「拒绝 / 允许 / 始终允许」固定动作，绝不渲染选项列表与手动输入。
+    val approvalQuestion = card.questions.singleOrNull()?.takeIf {
+        it.approval != null && card.kind != DshCards.Kind.PLAN_REVIEW
+    }
+    if (approvalQuestion != null) {
+        DshApprovalQuestionCard(
+            card = card,
+            q = approvalQuestion,
+            info = approvalQuestion.approval!!,
+            onSubmit = onSubmit,
+            light = light,
+        )
+        return
+    }
+
+    val isApproval = card.kind == DshCards.Kind.ACTION_CARD
     val iconVector = when {
         card.kind == DshCards.Kind.APPROVAL || card.kind == DshCards.Kind.ACTION_CARD -> Icons.Filled.VerifiedUser
         else -> Icons.Filled.Forum
@@ -248,6 +268,187 @@ fun DshCardView(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 审批型提问专用卡（Computer Use 应用授权 / 系统输入授权等 `intent.kind == "approval"`）。
+ *
+ * 与普通提问卡的区别：
+ * - 顶部展示应用图标（Host 下发的 PNG data URL）+ 应用名 + 「风险提示」；
+ * - 正文用本地化问句 / 说明，而不是机器英文原句；
+ * - 固定动作按钮：拒绝 / 允许 / 始终允许（remember 可用时），点击即提交对应 option label。
+ *   这里必须走 `onSubmit`（userQuestions 协议），不能走 actionCards 的 `onAct`。
+ */
+@Composable
+private fun DshApprovalQuestionCard(
+    card: DshCards.Card,
+    q: DshCards.Question,
+    info: DshCards.ApprovalInfo,
+    onSubmit: (List<DshCards.AnswerItem>) -> Unit,
+    light: Boolean = true,
+) {
+    var submitting by remember(card.callId) { mutableStateOf(false) }
+    // 提交成功后 LiveSession 会本地先行收起卡片；卡片仍在说明提交失败，3.5 秒后自动解锁允许重试。
+    LaunchedEffect(submitting, card.callId) {
+        if (submitting) {
+            kotlinx.coroutines.delay(3_500L)
+            submitting = false
+        }
+    }
+    val cardBg = if (light) Color(0xFFFFFFFF) else SurfaceWhite
+    val borderCol = if (light) Color(0xFFE2E2E6) else BorderLight
+    val textCol = if (light) Color(0xFF17171A) else Color(0xFFF5F5F7)
+    val secondaryCol = if (light) Color(0xFF8B8B91) else Color(0xFF98989F)
+    val outlineCol = if (light) Color(0xFFD8D8DE) else BorderLight
+    val primaryBg = if (light) Color(0xFF17171A) else Color(0xFFF5F5F7)
+    val primaryText = if (light) Color(0xFFFFFFFF) else Color(0xFF0A0A0C)
+    val successCol = if (light) Color(0xFF1A7F4B) else Color(0xFF4CC38A)
+    val dangerCol = if (light) Color(0xFFB3261E) else Color(0xFFFF8A80)
+    val riskFg = if (light) Color(0xFFB45309) else Color(0xFFFFB86B)
+    val riskBg = if (light) Color(0xFFFFF4E0) else Color(0xFF3D2E14)
+
+    fun submit(label: String) {
+        if (submitting || label.isBlank()) return
+        submitting = true
+        onSubmit(listOf(DshCards.AnswerItem(id = q.id, selected = listOf(label))))
+    }
+
+    val appName = info.subjectName.ifBlank { q.header }
+    val title = info.displayQuestion.ifBlank {
+        if (info.isCuaAppAccess) "允许智能体自动操作此应用吗？" else q.question.ifBlank { "需要你确认" }
+    }
+    val desc = info.displayDetail.ifBlank {
+        q.detail.ifBlank {
+            if (info.isCuaAppAccess) "允许后，智能体将能够查看并操作此应用。你可随时在插件设置中管理应用权限。" else ""
+        }
+    }
+    val allowLabel = info.displayApprove.takeIf { it.isNotBlank() && !info.isCuaAppAccess } ?: "允许"
+    val canRemember = !info.rememberApprove.isNullOrBlank()
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, borderCol),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            // ---- 身份行：应用图标 + 应用名 + 风险提示 ----
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppIconBadge(info.subjectIcon, appName, light)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        appName.ifBlank { "自动电脑操作" },
+                        color = textCol,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (info.isCuaAppAccess) "自动电脑操作" else "需要你确认",
+                        color = secondaryCol,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                }
+                if (info.isCuaAppAccess) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = riskBg) {
+                        Text(
+                            "风险提示",
+                            color = riskFg,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(title, color = textCol, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
+            if (desc.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(desc, color = secondaryCol, fontSize = 13.sp, lineHeight = 19.sp)
+            }
+
+            Spacer(Modifier.height(16.dp))
+            if (card.settled) {
+                SimpleResultRow("已处理", true, successCol, dangerCol)
+            } else if (canRemember) {
+                // 三按钮：拒绝 / 允许 / 始终允许
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CardOutlineBtn("拒绝", outlineCol, textCol, Modifier.weight(1f), !submitting) {
+                        submit(info.reject)
+                    }
+                    CardOutlineBtn(allowLabel, outlineCol, textCol, Modifier.weight(1f), !submitting) {
+                        submit(info.approve)
+                    }
+                    CardPrimaryBtn("始终允许", primaryBg, primaryText, primaryBg, Modifier.weight(1f), !submitting) {
+                        submit(info.rememberApprove.orEmpty())
+                    }
+                }
+            } else {
+                // 仅会话级授权：两按钮（拒绝 / 允许）
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CardOutlineBtn("拒绝", outlineCol, textCol, Modifier.weight(1f), !submitting) {
+                        submit(info.reject)
+                    }
+                    CardPrimaryBtn(allowLabel, primaryBg, primaryText, primaryBg, Modifier.weight(1f), !submitting) {
+                        submit(info.approve)
+                    }
+                }
+            }
+            if (submitting) {
+                Spacer(Modifier.height(8.dp))
+                Text("提交中…", color = secondaryCol, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+/** 应用图标：Host 下发的是 PNG data URL；解码失败时退回中性盾形图标。 */
+@Composable
+private fun AppIconBadge(iconDataUrl: String, name: String, light: Boolean) {
+    val bitmap = remember(iconDataUrl) {
+        if (!iconDataUrl.startsWith("data:image/", ignoreCase = true)) null
+        else runCatching {
+            val comma = iconDataUrl.indexOf(',')
+            if (comma < 0) return@runCatching null
+            val bytes = android.util.Base64.decode(
+                iconDataUrl.substring(comma + 1),
+                android.util.Base64.DEFAULT,
+            )
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
+    }
+    val bg = if (light) Color(0xFFF2F2F4) else ChipBg
+    val borderCol = if (light) Color(0xFFE2E2E6) else BorderLight
+    val glyph = if (light) Color(0xFF17171A) else Color(0xFFF5F5F7)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
+        border = BorderStroke(1.dp, borderCol),
+        modifier = Modifier.size(46.dp),
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = name.ifBlank { "应用图标" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth().height(46.dp).padding(4.dp),
+            )
+        } else {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().height(46.dp)) {
+                Icon(
+                    Icons.Filled.VerifiedUser,
+                    contentDescription = name.ifBlank { "应用图标" },
+                    tint = glyph,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
     }
