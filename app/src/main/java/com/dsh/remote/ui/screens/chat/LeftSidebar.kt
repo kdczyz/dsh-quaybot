@@ -1923,7 +1923,7 @@ private fun LiquidAccountDock(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.End,
-                                    modifier = Modifier.width(66.dp),
+                                    modifier = Modifier.widthIn(min = 44.dp),
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -1933,7 +1933,7 @@ private fun LiquidAccountDock(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = if (online) "在线" else "不在线",
+                                        text = account.status.ifBlank { if (online) "在线" else "离线" },
                                         color = statusColor,
                                         fontSize = 11.5.sp,
                                         fontWeight = if (online) FontWeight.Medium else FontWeight.Normal,
@@ -2059,7 +2059,8 @@ private fun LiquidAccountDock(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = if (selected != null) {
-                                    "${selected.name} · ${if (selectedOnline) "在线" else "不在线"}"
+                                    val selectedStatus = selected.status.ifBlank { if (selectedOnline) "在线" else "离线" }
+                                    "${selected.name} · $selectedStatus"
                                 } else {
                                     "未添加设备"
                                 },

@@ -186,6 +186,9 @@ data class DshSettingsUiState(
     val cacheEnabled: Boolean = true,
     val cacheUsageText: String = "",
     val startupSessionMode: String = "new",
+    /** 连接策略："auto"（自动：同域网→中继降级熔断）/ "relay"（中继连接，默认）/ "lan"（同域网连接）。 */
+    val connectionMode: String = "relay",
+    val activeRouteLabel: String = "",
     val appVersion: String = "0.2.2-rc.1",
     /** DSH 引擎检查更新状态：idle / checking / upToDate / available / error。 */
     val dshUpdateState: String = "idle",
@@ -271,9 +274,17 @@ internal fun SettingsScreen(
     onToggleCache: (Boolean) -> Unit = {},
     onClearCache: () -> Unit = {},
     onUpdateStartupSessionMode: (String) -> Unit = {},
+    onToggleLanBridge: (Boolean) -> Unit = {},
+    lanBridgeEnabled: Boolean = false,
+    onUpdateConnectionMode: (String) -> Unit = {},
     /** QuayRemote 中继服务根地址（自托管）：传入则显示可编辑输入框。 */
     quayBaseUrl: String? = null,
     onQuayBaseUrlChange: ((String) -> Unit)? = null,
+    onToggleLocalDshPowerSave: (Boolean) -> Unit = {},
+    localDshPowerSave: Boolean = false,
+    onResetKnownHosts: () -> Unit = {},
+    knownHostsCount: Int = 0,
+    onOpenKeyManager: (() -> Unit)? = null,
     onDiscoverModels: suspend (
         settingsNs: String,
         provider: String?,
@@ -961,7 +972,7 @@ internal fun SettingsScreen(
                             SearchSettingEntry("账号信息", "登录状态、用户名与余额", Icons.Filled.Person, iconBlueBg, iconBlueTint, "账号 余额 登录 钱包") {
                                 currentPage = SettingsPage.ACCOUNT
                             },
-                            SearchSettingEntry("引擎与连接", "网关状态、检查更新、重启网关", Icons.Filled.Storage, iconSlateBg, iconSlateTint, "引擎 网关 配置文件 同步 更新 重启 版本") {
+                            SearchSettingEntry("引擎与连接", "连接设置、自动/中继/同域网、网关状态与更新", Icons.Filled.Storage, iconSlateBg, iconSlateTint, "引擎 网关 连接设置 自动 中继 同域网 局域网 降级 熔断 直连 配置文件 同步 更新 重启 版本") {
                                 currentPage = SettingsPage.ENGINE
                             },
                             SearchSettingEntry("手机通知", "任务完成、中断、报错、审批与提问提醒", Icons.Filled.Notifications, iconAmberBg, iconAmberTint, "通知 推送 提醒 审批 提问 报错 中断 完成 后台 保活") {
@@ -1194,6 +1205,7 @@ internal fun SettingsScreen(
                                     iconTint = iconGreenTint,
                                     title = "权限设置",
                                     trailingText = buildString {
+                                        if (localDshPowerSave) append("省电开 · ")
                                         append("已授 ${devicePermSnapshot.totalGrantedCount}/${devicePermSnapshot.totalCount}")
                                     },
                                     onClick = {
@@ -2154,6 +2166,31 @@ internal fun SettingsScreen(
 
                 // ==================== 二级页：引擎与连接 ====================
                 SettingsPage.ENGINE -> {
+                    item(key = "sub-eng-route") {
+                        SettingsCard(title = "连接设置") {
+                            val modeSubtitle = when (dsh.connectionMode) {
+                                "auto" -> "优先尝试同域网直连；探测失败或 45s 内重连 ≥2 次自动熔断降级至中继连接（默认新装/升级仍为中继连接）"
+                                "lan" -> "强制使用同域网直连，不自动降级到中继；需与宿主机处于同一局域网"
+                                else -> "始终使用中继连接（新装与旧包升级默认项，稳定优先，不探测局域网）"
+                            }
+                            SettingSegmentRow(
+                                title = "连接方式",
+                                subtitle = modeSubtitle,
+                                options = listOf(
+                                    "auto" to "自动",
+                                    "relay" to "中继连接",
+                                    "lan" to "同域网连接",
+                                ),
+                                selectedId = dsh.connectionMode,
+                                enabled = true,
+                                onSelect = onUpdateConnectionMode,
+                            )
+                            if (dsh.connected && dsh.activeRouteLabel.isNotBlank()) {
+                                HorizontalDivider(Modifier.padding(vertical = 10.dp), color = BorderLight.copy(alpha = 0.6f))
+                                InfoKVRow("当前链路", dsh.activeRouteLabel)
+                            }
+                        }
+                    }
                     item(key = "sub-eng") {
                         SettingsCard(title = "宿主机与网关引擎") {
                             InfoKVRow("当前网关", dsh.hostTitle.ifBlank { "未选择" })
@@ -2233,6 +2270,16 @@ internal fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                    item(key = "sub-eng-local-power") {
+                        SettingsCard(title = "本机 DSH 后台运行") {
+                            SettingSwitchRow(
+                                title = "省电模式",
+                                subtitle = "默认关闭（退出或划掉 App 时本机 DSH 后台继续运行）；开启后切后台保活，划掉 App 卡片或退出时自动优雅停止本机 DSH 及 PRoot/Node 子进程",
+                                checked = localDshPowerSave,
+                                onCheckedChange = onToggleLocalDshPowerSave,
+                            )
                         }
                     }
                 }
@@ -2534,6 +2581,8 @@ internal fun SettingsScreen(
                     devicePermissionsSettingsItems(
                         snapshot = devicePermSnapshot,
                         onRefresh = refreshDevicePerms,
+                        localDshPowerSave = localDshPowerSave,
+                        onToggleLocalDshPowerSave = onToggleLocalDshPowerSave,
                     )
                 }
 
@@ -2872,6 +2921,20 @@ internal fun SettingsScreen(
                                 checked = dsh.cacheEnabled,
                                 onCheckedChange = onToggleCache,
                             )
+                            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = BorderLight.copy(alpha = 0.6f))
+                            SettingSwitchRow(
+                                title = "本机 DSH 省电模式",
+                                subtitle = "默认关闭（退出或划掉 App 保持本机 DSH 后台运行）；开启后退出或划掉后台 App 时自动停止本机 DSH",
+                                checked = localDshPowerSave,
+                                onCheckedChange = onToggleLocalDshPowerSave,
+                            )
+                            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = BorderLight.copy(alpha = 0.6f))
+                            SettingSwitchRow(
+                                title = "局域网分片直连（实验）",
+                                subtitle = "绕开单 TCP 40KB 断流；桥接为明文 HTTP 且会转发会话 Cookie，仅限完全可信内网",
+                                checked = lanBridgeEnabled,
+                                onCheckedChange = onToggleLanBridge,
+                            )
                             if (onQuayBaseUrlChange != null) {
                                 HorizontalDivider(Modifier.padding(vertical = 12.dp), color = BorderLight.copy(alpha = 0.6f))
                                 Text("中继服务地址（QuayRemote）", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextWhite)
@@ -2908,6 +2971,24 @@ internal fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.padding(top = 10.dp),
                             ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = ChipBg,
+                                    border = BorderStroke(1.dp, BorderLight),
+                                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onResetKnownHosts),
+                                ) {
+                                    Text(
+                                        if (knownHostsCount > 0) "重置 SSH 主机密钥（$knownHostsCount）" else "重置 SSH 主机密钥",
+                                        fontSize = 13.sp,
+                                        color = TextWhite,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(top = 10.dp),
+                            ) {
                                 if (dsh.cacheUsageText.isNotBlank()) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
@@ -2916,6 +2997,16 @@ internal fun SettingsScreen(
                                         modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClearCache),
                                     ) {
                                         Text("清空本地缓存", fontSize = 13.sp, color = TextWhite, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                                    }
+                                }
+                                if (onOpenKeyManager != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ChipBg,
+                                        border = BorderStroke(1.dp, BorderLight),
+                                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onOpenKeyManager),
+                                    ) {
+                                        Text("SSH 密钥管理", fontSize = 13.sp, color = TextWhite, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                                     }
                                 }
                             }

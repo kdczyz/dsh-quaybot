@@ -197,6 +197,7 @@ class E2eHttpInterceptor(
         }
 
         val meta = json.parseToJsonElement(String(firstOpened.plaintext, Charsets.UTF_8)).jsonObject
+        handleRenewIfPresent(meta)
         if (meta["t"]?.jsonPrimitive?.content == "error") {
             outerResp.close()
             throw IOException(meta["message"]?.jsonPrimitive?.content ?: "E2EE relay error")
@@ -232,6 +233,13 @@ class E2eHttpInterceptor(
             .headers(responseHeaders)
             .body(responseBody)
             .build()
+    }
+
+    private fun handleRenewIfPresent(obj: JsonObject) {
+        val renew = obj["renew"] as? JsonObject ?: return
+        val newPsk = renew["psk"]?.jsonPrimitive?.content ?: return
+        val newKid = renew["kid"]?.jsonPrimitive?.content
+        e2eSession.applyRenewal(newPsk, newKid)
     }
 
     private inner class E2eDecryptingSource(
@@ -275,6 +283,7 @@ class E2eHttpInterceptor(
                     E2eCrypto.FRAME_CONTROL -> {
                         runCatching {
                             val ctrl = json.parseToJsonElement(String(opened.plaintext, Charsets.UTF_8)).jsonObject
+                            handleRenewIfPresent(ctrl)
                             if (ctrl["t"]?.jsonPrimitive?.content == "error") {
                                 throw IOException(ctrl["message"]?.jsonPrimitive?.content ?: "E2EE stream error")
                             }

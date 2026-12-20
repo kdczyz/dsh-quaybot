@@ -8,10 +8,12 @@ plugins {
 }
 
 // 版本号单一来源：改这里即可，defaultConfig 与 dist 产物命名同时生效
-// 1.1.1 为正式发行版；此前的 1.2.9 属内部测试包，versionCode 保持递增以便覆盖安装。
-val appVersionName = "1.1.1"
+// 1.1.2 为正式发行版；versionCode 保持递增以便覆盖安装。
+val appVersionName = "1.1.2"
 
-// release 签名：优先读项目根目录 keystore.properties（不入库），缺失时回退 debug 签名。
+// 统一 release 签名：优先读项目根目录 keystore.properties（不入库），
+// 其次读环境变量（ANDROID_KEYSTORE_PATH / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD），
+// 缺失时回退 debug 签名。
 // keystore.properties 示例：
 //   storeFile=/absolute/path/release.jks
 //   storePassword=...
@@ -21,8 +23,20 @@ val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
 }
-val releaseStoreFile = keystoreProps.getProperty("storeFile")?.let { file(it) }
-val hasReleaseKeystore = releaseStoreFile != null && releaseStoreFile.exists()
+val releaseStoreFilePath = keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val releaseStorePassword = keystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = keystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseStoreFile = releaseStoreFilePath?.let { file(it) }
+val hasReleaseKeystore = releaseStoreFile != null &&
+    releaseStoreFile.exists() &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
 
 android {
     namespace = "com.dsh.remote"
@@ -32,7 +46,7 @@ android {
         applicationId = "com.dsh.remote"
         minSdk = 26
         targetSdk = 34
-        versionCode = 131
+        versionCode = 132
         versionName = appVersionName
         // 日志采集版才把它置 true（见 devlog 构建类型），正式/测试包恒为 false。
         buildConfigField("boolean", "DEV_LOG", "false")
@@ -47,14 +61,21 @@ android {
         if (hasReleaseKeystore) {
             create("release") {
                 storeFile = releaseStoreFile
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
 
     buildTypes {
+        debug {
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
         // 统一发行版：关闭 R8 混淆与资源压缩，直接产出完整稳定的单一发行包 QuayBot-<version>.apk
         release {
             isMinifyEnabled = false

@@ -11,17 +11,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
@@ -31,6 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -40,8 +49,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dsh.remote.gateway.BotModeModels
 import com.dsh.remote.gateway.ConnectionKind
+import com.dsh.remote.gateway.ConnectionTester
+import com.dsh.remote.gateway.detectConnectionKind
 import com.dsh.remote.gateway.GatewayEntry
 import com.dsh.remote.gateway.LiveSession
+import com.dsh.remote.gateway.buildSshHost
+import com.dsh.remote.gateway.normalizeGatewayUrlAndToken
+import com.dsh.remote.gateway.parseSshHostParts
 import com.dsh.remote.ui.GatewayViewModel
 import com.dsh.remote.ui.screens.chat.BgBlack
 import com.dsh.remote.ui.screens.chat.BorderLight
@@ -110,7 +124,9 @@ private data class SidebarSettingsHostParams(
 )
 
 /**
- * 远程设备主界面：只保留 QuayRemote 账号下的 E2EE 持久连接。
+ * 网关注册表主界面（学 Hermes Desktop Settings → Gateways）：
+ * 列表 + Add connection（SSH / Remote Gateway）+ Test 分腿报告 + 连接 + 删除。
+ * SSH 对话框支持：密码认证 / 选择已导入密钥 / 导入新密钥（粘贴 PEM）。
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -118,8 +134,12 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
     val context = androidx.compose.ui.platform.LocalContext.current
     // 顶部悬浮 Bot 形象档位（无/小/中/大）：全局共享，面板改档即时生效并持久化
     val botAvatarSizeState = rememberBotAvatarSizeState()
-    // 远程连接仅保留 QuayRemote 账号持久连接；添加入口直接打开账号设备列表。
+    var showAddSsh by remember { mutableStateOf(false) }
+    var showAddGateway by remember { mutableStateOf(false) }
+    // 「添加主机」先行二级菜单：SSH 链接 / QuayRemote / 本机 DSH
+    var showAddHostMenu by remember { mutableStateOf(false) }
     var showQuayRemote by remember { mutableStateOf(false) }
+    var showLocalDshSetup by remember { mutableStateOf(false) }
     // GitHub 深链回调到达时自动弹出 QuayRemote 登录弹窗去消费票据
     LaunchedEffect(vm.pendingGithubTicket) {
         if (!vm.pendingGithubTicket.isNullOrBlank()) showQuayRemote = true
@@ -135,6 +155,8 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
         }
     }
+    var addPrefill by remember { mutableStateOf<AddDevicePrefill?>(null) }
+    var showKeyManager by remember { mutableStateOf(false) }
     // 设置页与账号面板的展开状态跨越「加载中 ↔ 已连接」两个界面分支共享：
     // 加载期间点开的页面在连接完成后必须原地保留。
     var showSettings by remember { mutableStateOf(false) }
@@ -179,6 +201,7 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
                         onClose()
                         if (host.disconnectAfterClose) vm.disconnectAndReturn()
                     },
+                    onOpenKeyManager = { showKeyManager = true },
                     onDiscoverModels = { ns, prov, url, api, key ->
                         vm.discoverProviderModels(ns, prov, url, api, key)
                     },
@@ -238,12 +261,56 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
         takeCameraPhotoLauncher.launch(u)
     }
 
-    // 远程设备只允许修改显示名；连接地址与认证由 QuayRemote 账号设备决定。
+    // 编辑对话框（预填原值，保存时按 id 更新）
     editingEntry?.let { e ->
-        EditRemoteAccountDialog(vm, e) { editingEntry = null }
+        when (e.kind) {
+            ConnectionKind.SSH -> EditSshDialog(vm, e) { editingEntry = null }
+            ConnectionKind.LOCAL -> EditLocalDshDialog(
+                vm = vm,
+                entry = e,
+                onOpenSetup = {
+                    editingEntry = null
+                    showLocalDshSetup = true
+                },
+                onDismiss = { editingEntry = null },
+            )
+            ConnectionKind.GATEWAY -> EditGatewayDialog(vm, e) { editingEntry = null }
+        }
         return
     }
 
+    // 添加连接 / 密钥管理对话框放这里（在聊天分支前面），
+    // 这样复刻界面的“添加连接”在聊天页也能弹出来；旧 ChatScreen 留着当 fallback
+    if (showAddSsh) AddDeviceDialog(vm, initialKind = ConnectionKind.SSH, onOpenKeyManager = { showKeyManager = true }) { showAddSsh = false }
+    if (showAddGateway) AddDeviceDialog(vm, initialKind = ConnectionKind.GATEWAY, onOpenKeyManager = { showKeyManager = true }) { showAddGateway = false }
+    if (showAddHostMenu) {
+        AddHostMenu(
+            onSsh = {
+                showAddHostMenu = false
+                showAddSsh = true
+            },
+            onGateway = {
+                showAddHostMenu = false
+                showAddGateway = true
+            },
+            onQuayRemote = {
+                showAddHostMenu = false
+                showQuayRemote = true
+            },
+            onLocalDsh = {
+                showAddHostMenu = false
+                showLocalDshSetup = true
+            },
+            onDismiss = { showAddHostMenu = false },
+        )
+    }
+    if (showLocalDshSetup) {
+        LocalDshSetupDialog(
+            vm = vm,
+            onDismiss = { showLocalDshSetup = false },
+            onBound = { showLocalDshSetup = false },
+        )
+    }
     if (showQuayRemote) {
         QuayRemoteLoginDialog(
             baseUrl = vm.getQuayBaseUrl(),
@@ -273,6 +340,15 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             },
         )
     }
+    addPrefill?.let { prefill ->
+        AddDeviceDialog(
+            vm,
+            initialKind = prefill.kind,
+            prefill = prefill,
+            onOpenKeyManager = { showKeyManager = true },
+        ) { addPrefill = null }
+    }
+    if (showKeyManager) KeyManagerDialog(vm) { showKeyManager = false }
     if (showFeedbackDialog) {
         SessionFeedbackDialog(
             onSubmit = { cat, note ->
@@ -540,19 +616,27 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             )
             out
         }
-        // 设备状态只表示远端 DSH 网关服务是否在线，不表示本机当前是否连着它。
-        val accounts = remember(vm.registry, liveStatus, vm.remoteGatewayOnline, vm.quayAccountSession) {
+        // 未连接设备显示「在线」/「离线」；当前已连接设备显示实际连接方式（「同域网连接」/「中继连接」）。
+        val accounts = remember(vm.registry, liveStatus, vm.remoteGatewayOnline, vm.quayAccountSession, vm.activeRouteLabel) {
+            val connectedNow = liveStatus.startsWith("ready", ignoreCase = true)
             vm.registry.entries.map { e ->
                 val online = vm.isRemoteGatewayOnline(e)
+                val isCurrentConnected = connectedNow && e.id == live.entryId
                 ReplicaAccount(
                     name = e.name,
                     subtitle = when (e.kind) {
+                        ConnectionKind.SSH -> e.sshHost
+                        ConnectionKind.LOCAL -> if (e.localDshPort > 0) "127.0.0.1:${e.localDshPort} · 本机自托管" else "本机自托管 DSH"
                         ConnectionKind.GATEWAY -> e.url
-                        else -> e.name
                     },
                     kind = e.kind,
-                    status = if (online) "在线" else "不在线",
-                    online = online,
+                    status = when {
+                        isCurrentConnected && e.kind == ConnectionKind.GATEWAY && e.accountHostId.isNotBlank() -> vm.activeConnectionModeLabel()
+                        isCurrentConnected -> "已连接"
+                        online -> "在线"
+                        else -> "离线"
+                    },
+                    online = online || isCurrentConnected,
                 )
             }
         }
@@ -792,7 +876,7 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
                 override fun onAccountSignOut() { vm.signOutQuayAccount() }
                 override fun onAddConnection() {
                     accountPanelExpanded = false
-                    showQuayRemote = true
+                    showAddHostMenu = true
                 }
                 override fun onSettingsClick() {
                     accountPanelExpanded = false
@@ -805,7 +889,7 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
                     if (vm.connectionBannerError || (vm.connectionBannerBusy && vm.activeLive != null)) {
                         vm.forceReconnectActive()
                     } else if (vm.registry.entries.isEmpty()) {
-                        showQuayRemote = true
+                        showAddHostMenu = true
                     }
                 }
                 override fun onRightSidebarTabSelect(tab: String) { vm.updateRightSidebarTab(tab) }
@@ -1258,13 +1342,17 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
                                     com.dsh.remote.ui.screens.chat.HostScreenSidebarCard(
                                         hostInfo = vm.hostScreenInfo ?: botModeState?.hostScreen,
                                         streamState = vm.hostScreenStreamState,
+                                        cursorPosFlow = vm.hostScreenCursorPos,
+                                        cursorShapeFlow = vm.hostScreenCursorShape,
+                                        statsFlow = vm.hostScreenStats,
                                         hostKey = live.entryId,
                                         isUsageTabActive = vm.rightSidebarTab == "usage",
+                                        streamRequested = vm.hostScreenStreamRequested,
                                         toggleBusy = vm.hostScreenToggleBusy,
                                         actionError = vm.hostScreenActionError,
                                         onToggleEnabled = { en -> vm.setHostScreenEnabled(en) },
                                         onRefreshState = { vm.refreshHostScreenState() },
-                                        onOpenStream = { vm.openHostScreenWs() },
+                                        onOpenStream = { vm.requestOpenHostScreen() },
                                         onCloseStream = { vm.closeHostScreenWs() },
                                         onSetStreamPaused = { paused -> vm.setHostScreenStreamPaused(paused) },
                                         onAttachSurface = { surface -> vm.attachHostScreenSurface(surface) },
@@ -1522,11 +1610,12 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             ReplicaAccount(
                 name = e.name,
                 subtitle = when (e.kind) {
+                    ConnectionKind.SSH -> e.sshHost
+                    ConnectionKind.LOCAL -> if (e.localDshPort > 0) "127.0.0.1:${e.localDshPort} · 本机自托管" else "本机自托管 DSH"
                     ConnectionKind.GATEWAY -> e.url
-                    else -> e.name
                 },
                 kind = e.kind,
-                status = if (online) "在线" else "不在线",
+                status = if (online) "在线" else "离线",
                 online = online,
             )
         }
@@ -1572,7 +1661,10 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             override fun onSessionRename(sessionId: String, title: String) {}
             override fun onSessionFork(sessionId: String) {}
             override fun onSessionArchive(sessionId: String) {}
-            override fun onAccountToggle() { accountPanelExpanded = !accountPanelExpanded }
+            override fun onAccountToggle() {
+                accountPanelExpanded = !accountPanelExpanded
+                if (accountPanelExpanded) vm.refreshRemoteGatewayStatus()
+            }
             override fun onAccountCollapse() { accountPanelExpanded = false }
             override fun onAccountSelect(index: Int) {
                 accountPanelExpanded = false
@@ -1589,7 +1681,7 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             override fun onAccountSignOut() { vm.signOutQuayAccount() }
             override fun onAddConnection() {
                 accountPanelExpanded = false
-                showQuayRemote = true
+                showAddHostMenu = true
             }
             override fun onSettingsClick() {
                 accountPanelExpanded = false
@@ -1606,7 +1698,7 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             override fun onOpenAttachmentExternal(id: String) { vm.openPendingAttachmentExternally(id) }
             override fun onBannerClick() {
                 if (vm.connectionBannerError) vm.retryConnection()
-                else if (vm.registry.entries.isEmpty()) showQuayRemote = true
+                else if (vm.registry.entries.isEmpty()) showAddHostMenu = true
             }
             override fun onRightSidebarTabSelect(tab: String) { vm.updateRightSidebarTab(tab) }
         }
@@ -1745,7 +1837,7 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
                     busy = vm.connectionBannerBusy,
                     onAction = when {
                         vm.connectionBannerError -> ({ vm.retryConnection() })
-                        vm.registry.entries.isEmpty() -> ({ showQuayRemote = true })
+                        vm.registry.entries.isEmpty() -> ({ showAddHostMenu = true })
                         else -> null
                     },
                 )
@@ -1881,31 +1973,578 @@ internal fun StyledDeviceDialogCard(
     }
 }
 
-/** 编辑 QuayRemote 设备：只允许修改显示名称，连接地址与认证由账号设备统一管理。 */
-@OptIn(ExperimentalMaterial3Api::class)
+/** 二级菜单 / 扫码链接得到的预填内容，直接落进「添加设备」表单。 */
+private data class AddDevicePrefill(
+    val kind: ConnectionKind,
+    val name: String = "",
+    val sshHost: String = "",
+    val gatewayUrl: String = "",
+    val gatewayToken: String = "",
+    val connectPassword: String = "",
+    val e2ePsk: String = "",
+    /** 扫码得到的是自托管 connect 链接，需要弹出密码输入框让用户确认/修改密码 */
+    val needsPasswordEntry: Boolean = false,
+)
+
+/**
+ * 重新设计的统一「添加设备」弹窗：
+ * - SSH 隧道：用户名、主机地址（可选端口）、密码或私钥认证 + 可选高级配置
+ * - Gateway 直连：支持直接输入含 `?token=` 的完整链接（如 https://dsh.xxx:8443/?token=...）自动识别连接，或 URL 与 Token 分开填写
+ * - 任一模式中粘贴另一格式的连接串均自动识别切换并拆分回填
+ */
 @Composable
-private fun EditRemoteAccountDialog(
+private fun AddDeviceDialog(
     vm: GatewayViewModel,
-    entry: GatewayEntry,
+    initialKind: ConnectionKind = ConnectionKind.SSH,
+    /** 扫码 / 二级菜单带来的预填内容；非空时按其中的类型直接落表。 */
+    prefill: AddDevicePrefill? = null,
+    onOpenKeyManager: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var name by remember(entry.id) { mutableStateOf(entry.name) }
+    val (prefillUser, prefillHost, prefillPort) = remember(prefill) {
+        parseSshHostParts(prefill?.sshHost.orEmpty())
+    }
+    var mode by remember(prefill, initialKind) { mutableStateOf(prefill?.kind ?: initialKind) }
+    var name by remember(prefill) { mutableStateOf(prefill?.name.orEmpty()) }
+
+    // SSH 表单状态
+    var sshUser by remember(prefill) { mutableStateOf(prefillUser) }
+    var sshHost by remember(prefill) { mutableStateOf(prefillHost) }
+    var sshPort by remember(prefill) { mutableStateOf(prefillPort) }
+    var useKeyAuth by remember { mutableStateOf(false) }
+    var sshPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var selectedKey by remember { mutableStateOf("") }
+    var showInlineKeyImport by remember { mutableStateOf(false) }
+    var inlineKeyName by remember { mutableStateOf("") }
+    var inlineKeyPem by remember { mutableStateOf("") }
+    var inlineKeyMsg by remember { mutableStateOf("") }
+    var keyRefresh by remember { mutableStateOf(0) }
+    val keys = remember(keyRefresh, useKeyAuth) { vm.listSshKeys() }
+    var showSshAdvanced by remember { mutableStateOf(false) }
+    var dshPath by remember { mutableStateOf("") }
+    var remotePort by remember { mutableStateOf("0") }
+    var localPort by remember { mutableStateOf("0") }
+    var adopt by remember { mutableStateOf(false) }
+
+    // Gateway 表单状态
+    var gatewayUrl by remember(prefill) { mutableStateOf(prefill?.gatewayUrl.orEmpty()) }
+    var gatewayToken by remember(prefill) { mutableStateOf(prefill?.gatewayToken.orEmpty()) }
+    var connectPassword by remember(prefill) { mutableStateOf(prefill?.connectPassword.orEmpty()) }
+    var e2ePsk by remember(prefill) { mutableStateOf(prefill?.e2ePsk.orEmpty()) }
+    var isConnectMode by remember(prefill) {
+        mutableStateOf(prefill?.needsPasswordEntry == true || !prefill?.connectPassword.isNullOrBlank())
+    }
+    var showConnectPassword by remember { mutableStateOf(false) }
+
     val inputColors = themedInputColors()
+    val fieldShape = RoundedCornerShape(14.dp)
+
+    val (parsedGatewayUrl, parsedGatewayToken) = remember(gatewayUrl, gatewayToken) {
+        normalizeGatewayUrlAndToken(gatewayUrl, gatewayToken)
+    }
+    val effectiveE2ePsk = remember(gatewayUrl, e2ePsk) {
+        e2ePsk.trim().ifBlank { com.dsh.remote.gateway.extractFragmentPsk(gatewayUrl) }
+    }
+    val urlHasEmbeddedToken = remember(gatewayUrl) {
+        gatewayUrl.contains("token=", ignoreCase = true)
+    }
+    val composedSshHost = remember(sshUser, sshHost, sshPort) {
+        buildSshHost(sshUser, sshHost, sshPort)
+    }
+
+    val canSubmit = when (mode) {
+        ConnectionKind.SSH -> composedSshHost.isNotBlank() && (sshHost.isNotBlank() || sshUser.contains('@'))
+        // 有连接密码或 E2EE #k= 密钥时不需要 token
+        ConnectionKind.GATEWAY -> parsedGatewayUrl.isNotBlank() && (
+            effectiveE2ePsk.isNotBlank() ||
+                connectPassword.isNotBlank() ||
+                parsedGatewayToken.isNotBlank() ||
+                gatewayUrl.contains("token=", ignoreCase = true)
+            )
+        ConnectionKind.LOCAL -> true
+    }
+
     StyledDeviceDialogCard(
-        title = "编辑设备",
-        subtitle = "仅修改显示名称；连接地址与认证由 QuayRemote 账号管理",
+        title = "添加设备",
+        subtitle = "支持 SSH 隧道托管连接与 Gateway 远程直连",
         onDismiss = onDismiss,
     ) {
+        // 顶部连接类型切换胶囊
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = ChipBg,
+            border = BorderStroke(1.dp, BorderLight),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ModeTabButton(
+                    selected = mode == ConnectionKind.SSH,
+                    label = "SSH 隧道",
+                    icon = Icons.Filled.Computer,
+                    modifier = Modifier.weight(1f),
+                    onClick = { mode = ConnectionKind.SSH },
+                )
+                ModeTabButton(
+                    selected = mode == ConnectionKind.GATEWAY,
+                    label = "Gateway 直连",
+                    icon = Icons.Filled.Public,
+                    modifier = Modifier.weight(1f),
+                    onClick = { mode = ConnectionKind.GATEWAY },
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
         OutlinedTextField(
             value = name,
             onValueChange = { name = it },
-            label = { Text("设备名称") },
+            label = { Text("设备名称（可选）") },
+            placeholder = { Text(if (mode == ConnectionKind.SSH) "例如：我的主力电脑" else "例如：云端 Gateway") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = fieldShape,
             colors = inputColors,
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(14.dp))
+
+        Spacer(Modifier.height(10.dp))
+
+        if (mode == ConnectionKind.SSH) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedTextField(
+                    value = sshUser,
+                    onValueChange = { raw ->
+                        val trimmed = raw.trim()
+                        if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) || trimmed.contains("?token=")) {
+                            gatewayUrl = trimmed
+                            mode = ConnectionKind.GATEWAY
+                        } else if (trimmed.contains('@')) {
+                            val (u, h, p) = parseSshHostParts(trimmed)
+                            sshUser = u
+                            if (h.isNotBlank()) sshHost = h
+                            if (p.isNotBlank()) sshPort = p
+                        } else {
+                            sshUser = raw
+                        }
+                    },
+                    label = { Text("用户名") },
+                    placeholder = { Text("ubuntu / root") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = inputColors,
+                    modifier = Modifier.weight(1.4f),
+                )
+                OutlinedTextField(
+                    value = sshPort,
+                    onValueChange = { sshPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text("端口") },
+                    placeholder = { Text("22") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = inputColors,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(0.75f),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            OutlinedTextField(
+                value = sshHost,
+                onValueChange = { raw ->
+                    val trimmed = raw.trim()
+                    if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) || trimmed.contains("?token=")) {
+                        gatewayUrl = trimmed
+                        mode = ConnectionKind.GATEWAY
+                    } else if (trimmed.contains('@') || (trimmed.startsWith("ssh://", true) && trimmed.length > 6)) {
+                        val (u, h, p) = parseSshHostParts(trimmed)
+                        if (u.isNotBlank() && sshUser.isBlank()) sshUser = u
+                        sshHost = h
+                        if (p.isNotBlank()) sshPort = p
+                    } else {
+                        sshHost = raw
+                    }
+                },
+                label = { Text("主机地址") },
+                placeholder = { Text("192.168.1.173 或 example.com") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = inputColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            Text("登录凭证", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = TextGray)
+            Spacer(Modifier.height(6.dp))
+
+            // 密码 / 密钥 切换胶囊
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ChipBg,
+                border = BorderStroke(1.dp, BorderLight),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ModeTabButton(
+                        selected = !useKeyAuth,
+                        label = "密码认证",
+                        icon = Icons.Filled.Lock,
+                        modifier = Modifier.weight(1f),
+                        onClick = { useKeyAuth = false },
+                    )
+                    ModeTabButton(
+                        selected = useKeyAuth,
+                        label = "密钥认证",
+                        icon = Icons.Filled.Key,
+                        modifier = Modifier.weight(1f),
+                        onClick = { useKeyAuth = true },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            if (!useKeyAuth) {
+                OutlinedTextField(
+                    value = sshPassword,
+                    onValueChange = { sshPassword = it },
+                    label = { Text("SSH 密码") },
+                    placeholder = { Text("输入登录密码（将加密保存）") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = inputColors,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                                tint = TextGray,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ChipBg,
+                    border = BorderStroke(1.dp, BorderLight),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (keys.isEmpty()) "暂无已导入私钥" else "选择私钥（留空将自动匹配全部密钥）",
+                                fontSize = 12.5.sp,
+                                color = TextGray,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = if (showInlineKeyImport) "收起导入" else "+ 导入私钥",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = LinkBlue,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showInlineKeyImport = !showInlineKeyImport }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (keys.isNotEmpty()) {
+                            keys.forEach { k ->
+                                val isSel = selectedKey == k
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSel) LinkBlue.copy(alpha = 0.14f) else SurfaceWhite,
+                                    border = BorderStroke(1.dp, if (isSel) LinkBlue else BorderLight),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { selectedKey = if (isSel) "" else k },
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Key, contentDescription = null, tint = if (isSel) LinkBlue else TextGray, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(k, fontSize = 13.sp, color = if (isSel) LinkBlue else TextWhite, modifier = Modifier.weight(1f))
+                                        if (isSel) {
+                                            Icon(Icons.Filled.Check, contentDescription = "已选中", tint = LinkBlue, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (showInlineKeyImport) {
+                            OutlinedTextField(
+                                value = inlineKeyName,
+                                onValueChange = { inlineKeyName = it },
+                                label = { Text("密钥名称（如 id_ed25519）") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = inputColors,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = inlineKeyPem,
+                                onValueChange = { inlineKeyPem = it },
+                                label = { Text("粘贴 PEM / OpenSSH 私钥内容") },
+                                minLines = 3,
+                                maxLines = 5,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = inputColors,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = inlineKeyName.isNotBlank() && inlineKeyPem.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = LinkBlue),
+                                    shape = RoundedCornerShape(10.dp),
+                                    onClick = {
+                                        val kn = inlineKeyName.trim()
+                                        val ok = vm.importSshKey(kn, inlineKeyPem)
+                                        if (ok) {
+                                            selectedKey = kn
+                                            inlineKeyName = ""
+                                            inlineKeyPem = ""
+                                            inlineKeyMsg = "已导入并选中 $kn"
+                                            showInlineKeyImport = false
+                                            keyRefresh++
+                                        } else {
+                                            inlineKeyMsg = "私钥格式无效，请检查 PEM 内容"
+                                        }
+                                    },
+                                ) { Text("导入并使用", fontSize = 12.5.sp, color = Color.White) }
+                                TextButton(onClick = onOpenKeyManager) {
+                                    Text("密钥管理器", fontSize = 12.5.sp, color = LinkBlue)
+                                }
+                            }
+                            if (inlineKeyMsg.isNotEmpty()) {
+                                Text(inlineKeyMsg, fontSize = 11.5.sp, color = if (inlineKeyMsg.startsWith("已导入")) Color(0xFF10B981) else Color(0xFFDC2626))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // 高级选项折叠区
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ChipBg.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, BorderLight.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { showSshAdvanced = !showSshAdvanced },
+            ) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("高级选项（接管已有网关 / dsh 路径 / 端口）", fontSize = 12.5.sp, color = TextGray, modifier = Modifier.weight(1f))
+                        Icon(
+                            imageVector = if (showSshAdvanced) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = TextGray,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    if (showSshAdvanced) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = adopt,
+                                onCheckedChange = { adopt = it },
+                                colors = CheckboxDefaults.colors(checkedColor = LinkBlue),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text("接管已有实例", fontSize = 13.sp, color = TextWhite)
+                                Text(
+                                    "远端已有网关时直接复用，不重启以保护正在运行的会话",
+                                    fontSize = 11.5.sp,
+                                    color = TextGray,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = dshPath,
+                            onValueChange = { dshPath = it },
+                            label = { Text("远端 dsh 路径（留空自动探测）") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = inputColors,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = remotePort,
+                                onValueChange = { remotePort = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("远端端口(0=自动)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = inputColors,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = localPort,
+                                onValueChange = { localPort = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("本地端口(0=自动)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = inputColors,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // Gateway 直连模式
+            OutlinedTextField(
+                value = gatewayUrl,
+                onValueChange = { raw ->
+                    val trimmed = raw.trim()
+                    if (trimmed.startsWith("ssh://", true) ||
+                        (!trimmed.startsWith("http://", true) &&
+                            !trimmed.startsWith("https://", true) &&
+                            trimmed.contains('@') &&
+                            !trimmed.contains('?'))
+                    ) {
+                        val (u, h, p) = parseSshHostParts(trimmed)
+                        sshUser = u
+                        sshHost = h
+                        sshPort = p
+                        mode = ConnectionKind.SSH
+                    } else if (trimmed.contains("/__dsh/connect")) {
+                        com.dsh.remote.gateway.parseConnectLink(trimmed)?.let { (rootUrl, pw) ->
+                            gatewayUrl = rootUrl
+                            if (pw.isNotBlank()) connectPassword = pw
+                            gatewayToken = ""
+                            isConnectMode = true
+                        } ?: run { gatewayUrl = raw }
+                    } else {
+                        gatewayUrl = raw
+                    }
+                },
+                label = { Text(if (isConnectMode) "远程隧道地址（已自动填入）" else "网关地址 / 完整启动链接") },
+                placeholder = { Text("https://<隧道域名>/__dsh/connect") },
+                minLines = 2,
+                maxLines = 4,
+                shape = fieldShape,
+                colors = inputColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            // 扫码得到无 Token 密码连接模式时隐藏「启动 Token」输入框，避免误以为内容未填全
+            if (!isConnectMode) {
+                OutlinedTextField(
+                    value = gatewayToken,
+                    onValueChange = { gatewayToken = it },
+                    label = {
+                        Text(
+                            if (urlHasEmbeddedToken && gatewayToken.isBlank()) "启动 Token（已从链接自动提取，可选覆盖）"
+                            else "启动 Token（仅直连旧网关时填写）",
+                        )
+                    },
+                    placeholder = { Text("使用远程隧道密码连接时无需填写") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = inputColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Spacer(Modifier.height(10.dp))
+            }
+
+            // 自托管连接密码：与启动 Token 二选一。填了密码就走 E2EE v2 零知识口令绑定。
+            OutlinedTextField(
+                value = connectPassword,
+                onValueChange = { connectPassword = it },
+                label = { Text(if (isConnectMode) "连接密码（必填，输入插件中设定的密码）" else "连接密码（推荐，无需 Token）") },
+                placeholder = { Text("输入你在远程模块中设定的连接密码") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = inputColors,
+                visualTransformation = if (showConnectPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    IconButton(onClick = { showConnectPassword = !showConnectPassword }) {
+                        Icon(
+                            if (showConnectPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showConnectPassword) "隐藏密码" else "显示密码",
+                            tint = TextGray,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (urlHasEmbeddedToken) Color(0xFF10B981).copy(alpha = 0.12f) else ChipBg,
+                border = BorderStroke(
+                    1.dp,
+                    if (urlHasEmbeddedToken) Color(0xFF10B981).copy(alpha = 0.4f) else BorderLight,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (urlHasEmbeddedToken && parsedGatewayToken.isNotBlank()) {
+                        Text(
+                            text = "✓ 已自动识别启动链接，点击即可连接",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF10B981),
+                        )
+                        Text(
+                            text = "网关地址：$parsedGatewayUrl",
+                            fontSize = 11.5.sp,
+                            color = TextGray,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Token：${parsedGatewayToken.take(8)}…（将随加密凭证持久复用）",
+                            fontSize = 11.5.sp,
+                            color = TextGray,
+                        )
+                    } else {
+                        Text(
+                            text = "支持直接粘贴 dsh web 输出的完整启动 URL，或将地址与 Token 分开填写；兑换后的会话凭证会自动加密保存。",
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = TextGray,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -1919,10 +2558,27 @@ private fun EditRemoteAccountDialog(
                 Text("取消", color = TextGray, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
             Button(
-                enabled = name.trim().isNotBlank(),
+                enabled = canSubmit,
                 onClick = {
-                    vm.updateLive(entry.copy(name = name.trim()))
+                    val alreadyConnecting = vm.activeLive == null && vm.connectionBannerBusy
+                    val entry = if (mode == ConnectionKind.SSH) {
+                        vm.addSsh(
+                            name = name,
+                            sshHost = composedSshHost,
+                            dshPath = dshPath,
+                            remotePort = remotePort.toIntOrNull() ?: 0,
+                            localPort = localPort.toIntOrNull() ?: 0,
+                            password = if (!useKeyAuth) sshPassword else "",
+                            keyName = if (useKeyAuth) selectedKey else "",
+                            adopt = adopt,
+                        )
+                    } else {
+                        vm.addGateway(name, gatewayUrl, gatewayToken, connectPassword, effectiveE2ePsk)
+                    }
                     onDismiss()
+                    if (!alreadyConnecting && vm.activeLive != null && vm.activeLive?.entryId != entry.id) {
+                        vm.switchHost(entry)
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = LinkBlue,
@@ -1931,9 +2587,412 @@ private fun EditRemoteAccountDialog(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.weight(1.4f).height(46.dp),
             ) {
-                Text("保存并重连", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("添加并连接", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+}
+
+/** 编辑 SSH 连接：拆分为用户名 / 主机地址 / 端口 / 密码或密钥，保存按 id 更新。 */
+@Composable
+private fun EditSshDialog(vm: GatewayViewModel, entry: GatewayEntry, onDismiss: () -> Unit) {
+    val (initUser, initHost, initPort) = remember(entry.sshHost) { parseSshHostParts(entry.sshHost) }
+    var name by remember { mutableStateOf(entry.name) }
+    var sshUser by remember { mutableStateOf(initUser) }
+    var sshHost by remember { mutableStateOf(initHost) }
+    var sshPort by remember { mutableStateOf(initPort) }
+    var useKeyAuth by remember { mutableStateOf(entry.keyName.isNotBlank() && entry.password.isBlank()) }
+    var password by remember { mutableStateOf(entry.password) }
+    var showPassword by remember { mutableStateOf(false) }
+    var selectedKey by remember { mutableStateOf(entry.keyName) }
+    var dshPath by remember { mutableStateOf(entry.dshPath) }
+    var remotePort by remember { mutableStateOf(entry.remotePort.toString()) }
+    var localPort by remember { mutableStateOf(entry.localPort.toString()) }
+    var adopt by remember { mutableStateOf(entry.adopt) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    val keys = remember(useKeyAuth) { vm.listSshKeys() }
+
+    val inputColors = themedInputColors()
+    val fieldShape = RoundedCornerShape(14.dp)
+    val composedHost = remember(sshUser, sshHost, sshPort) { buildSshHost(sshUser, sshHost, sshPort) }
+
+    StyledDeviceDialogCard(
+        title = "编辑 SSH 设备",
+        subtitle = "修改用户名、主机地址、密码或私钥配置",
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("设备名称") },
+            singleLine = true,
+            shape = fieldShape,
+            colors = inputColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = sshUser,
+                onValueChange = { sshUser = it },
+                label = { Text("用户名") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = inputColors,
+                modifier = Modifier.weight(1.4f),
+            )
+            OutlinedTextField(
+                value = sshPort,
+                onValueChange = { sshPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                label = { Text("端口") },
+                placeholder = { Text("22") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = inputColors,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(0.75f),
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = sshHost,
+            onValueChange = { sshHost = it },
+            label = { Text("主机地址") },
+            singleLine = true,
+            shape = fieldShape,
+            colors = inputColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = ChipBg,
+            border = BorderStroke(1.dp, BorderLight),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                ModeTabButton(!useKeyAuth, "密码认证", Icons.Filled.Lock, Modifier.weight(1f)) { useKeyAuth = false }
+                ModeTabButton(useKeyAuth, "密钥认证", Icons.Filled.Key, Modifier.weight(1f)) { useKeyAuth = true }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (!useKeyAuth) {
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("SSH 密码") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = inputColors,
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                        Icon(
+                            if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = null,
+                            tint = TextGray,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ChipBg,
+                border = BorderStroke(1.dp, BorderLight),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (keys.isEmpty()) "暂无已导入密钥（请先在设置中导入）" else "选择私钥（留空将自动匹配）",
+                        fontSize = 12.sp,
+                        color = TextGray,
+                    )
+                    keys.forEach { k ->
+                        val isSel = selectedKey == k
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSel) LinkBlue.copy(alpha = 0.14f) else SurfaceWhite,
+                            border = BorderStroke(1.dp, if (isSel) LinkBlue else BorderLight),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { selectedKey = if (isSel) "" else k },
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                Text(k, fontSize = 13.sp, color = if (isSel) LinkBlue else TextWhite, modifier = Modifier.weight(1f))
+                                if (isSel) Icon(Icons.Filled.Check, contentDescription = null, tint = LinkBlue, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = ChipBg.copy(alpha = 0.65f),
+            border = BorderStroke(1.dp, BorderLight.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { showAdvanced = !showAdvanced },
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("高级选项（接管实例 / dsh 路径 / 端口）", fontSize = 12.5.sp, color = TextGray, modifier = Modifier.weight(1f))
+                    Icon(if (showAdvanced) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = TextGray, modifier = Modifier.size(18.dp))
+                }
+                if (showAdvanced) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = adopt, onCheckedChange = { adopt = it }, colors = CheckboxDefaults.colors(checkedColor = LinkBlue))
+                        Text("接管已有实例（不重启远端网关）", fontSize = 13.sp, color = TextWhite)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = dshPath,
+                        onValueChange = { dshPath = it },
+                        label = { Text("远端 dsh 路径（留空自动检索）") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = inputColors,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(remotePort, { remotePort = it.filter { ch -> ch.isDigit() } }, label = { Text("远端端口") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = inputColors, modifier = Modifier.weight(1f))
+                        OutlinedTextField(localPort, { localPort = it.filter { ch -> ch.isDigit() } }, label = { Text("本地端口") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = inputColors, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            TextButton(onClick = { vm.delete(entry.id); onDismiss() }) {
+                Text("删除", color = Color(0xFFDC2626), fontSize = 14.sp)
+            }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, BorderLight)) {
+                Text("取消", color = TextGray)
+            }
+            Button(
+                enabled = composedHost.isNotBlank(),
+                onClick = {
+                    vm.updateLive(entry.copy(
+                        name = name.trim().ifBlank { composedHost },
+                        sshHost = composedHost,
+                        dshPath = dshPath.trim(),
+                        remotePort = remotePort.toIntOrNull() ?: 0,
+                        localPort = localPort.toIntOrNull() ?: 0,
+                        password = if (!useKeyAuth) password else "",
+                        keyName = if (useKeyAuth) selectedKey else "",
+                        adopt = adopt,
+                    ))
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = LinkBlue),
+                shape = RoundedCornerShape(12.dp),
+            ) { Text("保存并重连", color = Color.White) }
+        }
+    }
+}
+
+/** 编辑 Remote Gateway 连接：支持粘贴完整 `?token=` 链接或分开编辑 URL / Token。 */
+@Composable
+private fun EditGatewayDialog(vm: GatewayViewModel, entry: GatewayEntry, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(entry.name) }
+    var url by remember { mutableStateOf(entry.url) }
+    var token by remember { mutableStateOf(entry.launchToken) }
+    var connectPassword by remember { mutableStateOf(entry.connectPassword) }
+    var showConnectPassword by remember { mutableStateOf(false) }
+    var allowInsecureTls by remember { mutableStateOf(entry.allowInsecureTls) }
+    val inputColors = themedInputColors()
+    val fieldShape = RoundedCornerShape(14.dp)
+
+    StyledDeviceDialogCard(
+        title = "编辑 Gateway 设备",
+        subtitle = "支持直接粘贴完整启动链接或单独更新 Token",
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("设备名称") },
+            singleLine = true,
+            shape = fieldShape,
+            colors = inputColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text("网关 URL / 完整启动链接") },
+            minLines = 2,
+            maxLines = 4,
+            shape = fieldShape,
+            colors = inputColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = token,
+            onValueChange = { token = it },
+            label = { Text("启动 Token（留空则保持已存凭证）") },
+            singleLine = true,
+            shape = fieldShape,
+            colors = inputColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = connectPassword,
+            onValueChange = { connectPassword = it },
+            label = { Text("连接密码（自托管，与 Token 二选一）") },
+            placeholder = { Text("扫码自动填入；留空则保持已存凭证") },
+            singleLine = true,
+            shape = fieldShape,
+            colors = inputColors,
+            visualTransformation = if (showConnectPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                IconButton(onClick = { showConnectPassword = !showConnectPassword }) {
+                    Icon(
+                        if (showConnectPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = if (showConnectPassword) "隐藏密码" else "显示密码",
+                        tint = TextGray,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("允许自签名 TLS 证书", fontSize = 13.5.sp, color = TextWhite)
+                Text(
+                    "仅当网关使用自签/内网证书时开启，会跳过证书与主机名校验",
+                    fontSize = 11.5.sp, color = TextGray,
+                )
+            }
+            Switch(checked = allowInsecureTls, onCheckedChange = { allowInsecureTls = it })
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            TextButton(onClick = { vm.delete(entry.id); onDismiss() }) {
+                Text("删除", color = Color(0xFFDC2626), fontSize = 14.sp)
+            }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, BorderLight)) {
+                Text("取消", color = TextGray)
+            }
+            Button(
+                enabled = url.isNotBlank(),
+                onClick = {
+                    vm.updateLive(
+                        entry.copy(
+                            name = name.trim().ifBlank { url.trim() },
+                            url = url.trim(),
+                            launchToken = token.trim(),
+                            connectPassword = connectPassword.trim(),
+                            allowInsecureTls = allowInsecureTls,
+                        )
+                    )
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = LinkBlue),
+                shape = RoundedCornerShape(12.dp),
+            ) { Text("保存并重连", color = Color.White) }
+        }
+    }
+}
+
+/** SSH 密钥管理：导入 PEM 私钥（内容粘贴）/ 列表 / 删除。 */
+@Composable
+private fun KeyManagerDialog(vm: GatewayViewModel, onDismiss: () -> Unit) {
+    var keyName by remember { mutableStateOf("") }
+    var pem by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    var refresh by remember { mutableStateOf(0) }
+    val keys = remember(refresh) { vm.listSshKeys() }
+    val inputColors = themedInputColors()
+
+    StyledDeviceDialogCard(
+        title = "SSH 密钥管理",
+        subtitle = "私钥将加密存储于本机安全存储区",
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = keyName,
+            onValueChange = { keyName = it },
+            label = { Text("密钥名称（如 id_ed25519）") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = inputColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = pem,
+            onValueChange = { pem = it },
+            label = { Text("私钥内容（BEGIN OPENSSH PRIVATE KEY…）") },
+            minLines = 3,
+            maxLines = 6,
+            shape = RoundedCornerShape(14.dp),
+            colors = inputColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        Button(
+            enabled = keyName.isNotBlank() && pem.isNotBlank(),
+            colors = ButtonDefaults.buttonColors(containerColor = LinkBlue),
+            shape = RoundedCornerShape(12.dp),
+            onClick = {
+                message = if (vm.importSshKey(keyName.trim(), pem)) "已导入 ${keyName.trim()}" else "导入失败：请检查私钥格式"
+                if (message.startsWith("已导入")) { pem = ""; keyName = ""; refresh++ }
+            },
+        ) { Text("导入密钥", color = Color.White) }
+        if (message.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(message, fontSize = 12.sp, color = if (message.startsWith("已导入")) Color(0xFF10B981) else Color(0xFFDC2626))
+        }
+        if (keys.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text("已导入密钥", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = TextGray)
+            Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                keys.forEach { k ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ChipBg,
+                        border = BorderStroke(1.dp, BorderLight),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Icon(Icons.Filled.Key, contentDescription = null, tint = LinkBlue, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(k, fontSize = 13.sp, color = TextWhite, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                com.dsh.remote.SshKeyStore.deleteKey(k); refresh++
+                            }) { Text("删除", color = Color(0xFFDC2626), fontSize = 12.5.sp) }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Button(
+            onClick = onDismiss,
+            colors = ButtonDefaults.buttonColors(containerColor = LinkBlue),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().height(44.dp),
+        ) { Text("完成", color = Color.White) }
     }
 }
 
@@ -2011,6 +3070,8 @@ private fun dshUi(
     cacheEnabled = vm.cacheEnabled,
     cacheUsageText = vm.cacheUsageText,
     startupSessionMode = vm.startupSessionMode,
+    connectionMode = vm.connectionMode.prefValue,
+    activeRouteLabel = vm.activeRouteLabel,
     appVersion = "0.2.2-rc.1",
     dshUpdateState = vm.dshUpdateState,
     dshLatestVersion = vm.dshLatestVersion,
@@ -2026,6 +3087,7 @@ private fun EmbeddedSidebarSettings(
     dsh: DshSettingsUiState,
     onClose: () -> Unit,
     onDisconnect: () -> Unit,
+    onOpenKeyManager: () -> Unit,
     onDiscoverModels: suspend (
         settingsNs: String,
         provider: String?,
@@ -2085,8 +3147,16 @@ private fun EmbeddedSidebarSettings(
         onToggleCache = { vm.updateCacheEnabled(it) },
         onClearCache = { vm.clearCache() },
         onUpdateStartupSessionMode = { vm.updateStartupSessionMode(it) },
+        onToggleLanBridge = { vm.updateLanBridgeEnabled(it) },
+        lanBridgeEnabled = vm.lanBridgeEnabled,
+        onUpdateConnectionMode = { vm.updateConnectionMode(it) },
         quayBaseUrl = vm.getQuayBaseUrl(),
         onQuayBaseUrlChange = { vm.setQuayBaseUrl(it) },
+        onToggleLocalDshPowerSave = { vm.updateLocalDshPowerSave(it) },
+        localDshPowerSave = vm.localDshPowerSave,
+        onResetKnownHosts = { vm.resetKnownHosts() },
+        knownHostsCount = vm.knownHostsCount(),
+        onOpenKeyManager = onOpenKeyManager,
         onDiscoverModels = onDiscoverModels,
         onStartAccountLogin = { onOpenUrl -> vm.startDeepSeekAccountLogin(onOpenUrl) },
         onCancelAccountLogin = { vm.cancelDeepSeekAccountLogin() },

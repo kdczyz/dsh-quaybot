@@ -180,7 +180,7 @@ class ScreenWsStream(
         val header = try {
             json.decodeFromString(Dsh1.Header.serializer(), String(data, 8, hlen, Charsets.UTF_8))
         } catch (_: Exception) { return }
-        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
         val tiles = ArrayList<Pair<Dsh1.TileMeta, Bitmap>>(header.tiles.size)
         var off = 8 + hlen
         for (meta in header.tiles) {

@@ -36,11 +36,12 @@ internal fun HostScreenRemoteSurface(
         VirtualScreenInputModeStore.load(context, "host:$hostKey")
     }
     val gestureState = remember {
+        val initPos = vm.hostScreenCursorPos.value
         RemoteScreenInteractionState(
             initialScreenW = screenW,
             initialScreenH = screenH,
-            initialCursorX = streamState.cursorX * screenW,
-            initialCursorY = streamState.cursorY * screenH,
+            initialCursorX = initPos.x * screenW,
+            initialCursorY = initPos.y * screenH,
         )
     }
     LaunchedEffect(screenW, screenH) {
@@ -52,11 +53,13 @@ internal fun HostScreenRemoteSurface(
                 vm.takeoverHostScreen(true)
             }
         }
-        LaunchedEffect(streamState.cursorX, streamState.cursorY, screenW, screenH, inputMode) {
-            if (inputMode == VirtualScreenInputMode.TOUCH &&
-                gestureState.pointerVisual == PointerVisualState.IDLE
-            ) {
-                gestureState.setCursor(streamState.cursorX * screenW, streamState.cursorY * screenH, notify = false)
+        LaunchedEffect(vm, screenW, screenH, inputMode) {
+            vm.hostScreenCursorPos.collect { pos ->
+                if (inputMode == VirtualScreenInputMode.TOUCH &&
+                    gestureState.pointerVisual == PointerVisualState.IDLE
+                ) {
+                    gestureState.setCursor(pos.x * screenW, pos.y * screenH, notify = false)
+                }
             }
         }
     }

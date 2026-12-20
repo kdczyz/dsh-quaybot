@@ -146,7 +146,11 @@ object Dsh1 {
         private var sizeW = 0
         private var sizeH = 0
 
-        private fun alloc(w: Int, h: Int): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+        private fun alloc(w: Int, h: Int): Bitmap = try {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+        }
 
         private fun ensureSize(width: Int, height: Int) {
             val w = width.coerceAtLeast(1)

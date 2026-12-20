@@ -66,11 +66,11 @@ internal fun resolveComposerRunning(
 data class ReplicaAccount(
     val name: String,
     val subtitle: String,
-    /** 展示文案：远程 DSH 网关服务「在线」或「不在线」。 */
+    /** 展示文案：未连接时为「在线」/「离线」，已连接时为「同域网连接」/「中继连接」。 */
     val status: String = "在线",
     /** 远程 DSH 网关服务是否在线，与当前 App 是否已连接到它无关。 */
     val online: Boolean = status == "在线",
-    // 连接类型：远程设备固定为 QuayRemote 持久连接
+    // 连接类型：SSH / 直连网关 / 本机自托管 DSH
     val kind: ConnectionKind = ConnectionKind.GATEWAY,
 )
 

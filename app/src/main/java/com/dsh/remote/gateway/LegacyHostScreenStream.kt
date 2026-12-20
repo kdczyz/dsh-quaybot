@@ -64,7 +64,8 @@ internal class LegacyHostScreenStream(
             val canvas: Canvas? = s.lockCanvas(null)
             if (canvas != null) {
                 try {
-                    canvas.drawBitmap(bitmap, 0f, 0f, paint)
+                    val dst = android.graphics.Rect(0, 0, canvas.width.coerceAtLeast(1), canvas.height.coerceAtLeast(1))
+                    canvas.drawBitmap(bitmap, null, dst, paint)
                 } finally {
                     s.unlockCanvasAndPost(canvas)
                 }

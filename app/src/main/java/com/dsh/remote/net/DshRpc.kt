@@ -33,7 +33,6 @@ import java.util.UUID
  *
  * 除了 Typert 端点，还承载 `webServer` 的普通路由（如 dsh-host-open-in-app 的
  * `/open-in-app/apps`、`/open-in-app/open`）——它们同样要求签名 cookie 与 Host fence。
- * QuayRemote 持久连接模式下，这些请求由 E2eHttpInterceptor 封装到同一条 E2EE 会话中。
  */
 class DshRpc(
     private val cookieProvider: () -> String?,
@@ -48,6 +47,8 @@ class DshRpc(
      * 自动触发底层链路恢复（SSH 重连 + 刷新 Cookie + 更新 Host 头）并透明重试一次。
      */
     private val onRecoverLink: (suspend () -> Boolean)? = null,
+    /** 局域网直连分片桥接（存在且可达时优先替代 SSH 转发执行 RPC）。 */
+    private val lanBridgeProvider: (() -> LanBridgeEndpoint?)? = null,
     /** 仅对显式勾选自签证书的网关放松 TLS 校验（默认关闭）。 */
     private val allowInsecureTls: Boolean = false,
     /** 可选端到端加密会话：非空时自动拦截全部业务 HTTP 请求走 `/__dsh/e2e` 密文通道。 */
@@ -110,6 +111,12 @@ class DshRpc(
                 addInterceptor(E2eHttpInterceptor(e2eSession, hostHeaderProvider))
             }
         }
+        .build()
+    private val lanClient = OkHttpClient.Builder()
+        .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .build()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -178,6 +185,106 @@ class DshRpc(
         }.toString()
 
         suspend fun attempt(allowRetry: Boolean): JsonElement {
+            val lan = lanBridgeProvider?.invoke()
+            if (lan != null) {
+                val lanBody = buildString {
+                    append("{\"targetPort\":")
+                    append(lan.targetPort)
+                    append(",\"path\":")
+                    append(org.json.JSONObject.quote("/api/$endpoint"))
+                    append(",\"cookie\":")
+                    append(org.json.JSONObject.quote(cookieProvider().orEmpty()))
+                    append(",\"body\":")
+                    append(org.json.JSONObject.quote(bodyStr))
+                    append('}')
+                }
+                val lanReq = Request.Builder()
+                    .url("${lan.baseUrl}/rpc")
+                    .header("Authorization", "Bearer ${lan.token}")
+                    .header("Connection", "close")
+                    .post(lanBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                val lanCallClient = lanClient.newBuilder()
+                    .callTimeout(effectiveTimeout, TimeUnit.MILLISECONDS)
+                    .readTimeout(effectiveTimeout, TimeUnit.MILLISECONDS)
+                    .writeTimeout(effectiveTimeout, TimeUnit.MILLISECONDS)
+                    .build()
+                val (code, text) = try {
+                    lanCallClient.newCall(lanReq).execute().use { r ->
+                        val raw = r.body?.string() ?: ""
+                        if (!r.isSuccessful) {
+                            r.code to raw
+                        } else {
+                            val obj = json.parseToJsonElement(raw).jsonObject
+                            val st = obj["status"]?.jsonPrimitive?.content?.toIntOrNull() ?: 502
+                            val z = obj["z"]?.jsonPrimitive?.content
+                            val decoded = if (z != null) {
+                                val comp = android.util.Base64.decode(z, android.util.Base64.DEFAULT)
+                                val inf = java.util.zip.Inflater()
+                                inf.setInput(comp)
+                                val out = java.io.ByteArrayOutputStream(comp.size * 4)
+                                val buf = ByteArray(4096)
+                                try {
+                                    while (!inf.finished()) {
+                                        val n = inf.inflate(buf)
+                                        if (n == 0 && inf.needsInput()) break
+                                        if (n > 0) out.write(buf, 0, n)
+                                    }
+                                } finally { inf.end() }
+                                out.toString("UTF-8")
+                            } else {
+                                obj["body"]?.jsonPrimitive?.content ?: ""
+                            }
+                            st to decoded
+                        }
+                    }
+                } catch (e: java.io.IOException) {
+                    if (allowRetry && retryOnTransportError && onRecoverLink != null && onRecoverLink.invoke()) {
+                        return attempt(allowRetry = false)
+                    }
+                    throw ProtocolException("RPC /api/$endpoint 连接失败/超时: ${e.message}")
+                }
+                val isAuthErr = code == 401 || code == 403
+                val isGatewayErr = code == 502 || code == 504
+                if ((isAuthErr || (isGatewayErr && retryOnTransportError)) &&
+                    allowRetry && onRecoverLink != null && onRecoverLink.invoke()
+                ) {
+                    return attempt(allowRetry = false)
+                }
+                if (code != 200) throw ProtocolException("HTTP $code from /api/$endpoint: ${text.take(200)}")
+                val root = json.parseToJsonElement(text).jsonObject
+                when (val t = root["type"]?.jsonPrimitive?.content) {
+                    // 当前网关（含 LAN Bridge 透传）统一返回 server-response，
+                    // 结构为 {"type":"server-response","rpcId":…,"result":{"ok":…,"value":…}}，
+                    // 与下方直连分支保持一致。
+                    "server-response" -> {
+                        val result = root["result"] as? JsonObject
+                            ?: throw ProtocolException("server-response without result")
+                        val ok = result["ok"]?.jsonPrimitive?.content == "true"
+                        if (ok) {
+                            return result["value"] ?: JsonNull
+                        } else {
+                            val err = result["error"] as? JsonObject
+                            throw RpcError(
+                                err?.get("code")?.jsonPrimitive?.content ?: "unknown",
+                                err?.get("message")?.jsonPrimitive?.content ?: "unknown error",
+                                err?.get("details") as? JsonObject ?: JsonObject(emptyMap()),
+                            )
+                        }
+                    }
+                    // 旧版网关帧格式兼容
+                    "rpc-result" -> return root["payload"]?.jsonObject?.get("result") ?: JsonNull
+                    "rpc-error" -> {
+                        val err = root["payload"]?.jsonObject?.get("error")?.jsonObject
+                        throw RpcError(
+                            err?.get("code")?.jsonPrimitive?.content ?: "RPC_ERROR",
+                            err?.get("message")?.jsonPrimitive?.content ?: "rpc error",
+                            err?.get("details")?.jsonObject ?: JsonObject(emptyMap()),
+                        )
+                    }
+                    else -> throw ProtocolException("unexpected rpc frame type: $t")
+                }
+            }
             val req = Request.Builder()
                 .url(httpUrl("/api/$endpoint"))
                 .auth()
@@ -515,8 +622,25 @@ class DshRpc(
         val isSuccessful: Boolean get() = code in 200..299
     }
 
+    private fun inflateBytes(compressed: ByteArray): ByteArray {
+        val inf = java.util.zip.Inflater()
+        inf.setInput(compressed)
+        val out = java.io.ByteArrayOutputStream(compressed.size * 4)
+        val buf = ByteArray(4096)
+        try {
+            while (!inf.finished()) {
+                val n = inf.inflate(buf)
+                if (n == 0 && inf.needsInput()) break
+                if (n > 0) out.write(buf, 0, n)
+            }
+        } finally {
+            inf.end()
+        }
+        return out.toByteArray()
+    }
+
     /**
-     * 通用 DSH webServer HTTP 调用（支持 GET / POST / DELETE 及二进制响应与自动链路恢复）。
+     * 通用 DSH webServer HTTP 调用（支持 GET / POST / DELETE 及二进制响应、LAN Bridge 透传与自动链路恢复）。
      * 用于 `/botmode/api/...`、`/open-in-app/...` 等挂载在 DSH 网关同源下的 HTTP 端点。
      */
     suspend fun httpCall(
@@ -538,6 +662,83 @@ class DshRpc(
             .build()
 
         suspend fun attempt(allowRetry: Boolean): HttpResult {
+            val lan = lanBridgeProvider?.invoke()
+            if (lan != null) {
+                val lanBody = buildJsonObject {
+                    put("targetPort", lan.targetPort)
+                    put("path", path)
+                    put("method", upperMethod)
+                    put("cookie", cookieProvider().orEmpty())
+                    put("binary", true)
+                    val hdrsObj = buildJsonObject {
+                        put("Accept", accept)
+                        if (contentType != null) put("Content-Type", contentType)
+                        extraHeaders.forEach { (k, v) -> put(k, v) }
+                    }
+                    put("headers", hdrsObj)
+                    if (body != null) {
+                        put("bodyB64", android.util.Base64.encodeToString(body, android.util.Base64.NO_WRAP))
+                    }
+                }.toString()
+                val lanReq = Request.Builder()
+                    .url("${lan.baseUrl}/rpc")
+                    .header("Authorization", "Bearer ${lan.token}")
+                    .header("Connection", "close")
+                    .post(lanBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                val lanCallClient = lanClient.newBuilder()
+                    .callTimeout(effectiveTimeout, TimeUnit.MILLISECONDS)
+                    .readTimeout(effectiveTimeout, TimeUnit.MILLISECONDS)
+                    .writeTimeout(effectiveTimeout, TimeUnit.MILLISECONDS)
+                    .build()
+                val res = try {
+                    lanCallClient.newCall(lanReq).execute().use { r ->
+                        val raw = r.body?.string() ?: ""
+                        if (!r.isSuccessful) {
+                            HttpResult(r.code, raw.toByteArray(Charsets.UTF_8))
+                        } else {
+                            val obj = json.parseToJsonElement(raw).jsonObject
+                            val st = obj["status"]?.jsonPrimitive?.content?.toIntOrNull() ?: 502
+                            val hdrs = (obj["headers"] as? JsonObject)?.entries?.associate { (k, v) ->
+                                k.lowercase() to (runCatching { v.jsonPrimitive.content }.getOrNull() ?: "")
+                            }.orEmpty()
+                            val bytes = when {
+                                obj["zb64"] != null -> inflateBytes(
+                                    android.util.Base64.decode(obj["zb64"]!!.jsonPrimitive.content, android.util.Base64.DEFAULT),
+                                )
+                                obj["b64"] != null -> android.util.Base64.decode(
+                                    obj["b64"]!!.jsonPrimitive.content,
+                                    android.util.Base64.DEFAULT,
+                                )
+                                obj["z"] != null -> inflateBytes(
+                                    android.util.Base64.decode(obj["z"]!!.jsonPrimitive.content, android.util.Base64.DEFAULT),
+                                )
+                                else -> (obj["body"]?.jsonPrimitive?.content ?: "").toByteArray(Charsets.UTF_8)
+                            }
+                            HttpResult(
+                                code = st,
+                                bodyBytes = bytes,
+                                contentType = hdrs["content-type"].orEmpty(),
+                                headers = hdrs,
+                            )
+                        }
+                    }
+                } catch (e: java.io.IOException) {
+                    if (allowRetry && retryOnTransportError && onRecoverLink != null && onRecoverLink.invoke()) {
+                        return attempt(allowRetry = false)
+                    }
+                    return HttpResult(0, (e.message ?: "IO error").toByteArray(Charsets.UTF_8))
+                }
+                val isAuthErr = res.code == 401 || res.code == 403
+                val isGatewayErr = res.code == 502 || res.code == 504
+                if ((isAuthErr || (isGatewayErr && retryOnTransportError)) &&
+                    allowRetry && onRecoverLink != null && onRecoverLink.invoke()
+                ) {
+                    return attempt(allowRetry = false)
+                }
+                return res
+            }
+
             val reqBuilder = Request.Builder()
                 .url(httpUrl(path))
                 .header("Accept", accept)
@@ -617,7 +818,8 @@ class DshRpc(
      * 与 [httpCall] 同源的流式版本：响应体按 64KB 分块读取并回调进度，用于大文件下载的进度条。
      *
      * - 进度回调为 suspend，调用方可直接切主线程刷新 UI / 通知；
-     * - 关闭透明 gzip 并显式声明 `Accept-Encoding: identity`，保证 `content-length` 与实收字节一致。
+     * - 关闭透明 gzip 并显式声明 `Accept-Encoding: identity`，保证 `content-length` 与实收字节一致；
+     * - LAN Bridge 分片通道无法增量透传，退化为一跳到底（0 → 100%），保证功能可用性优先。
      */
     suspend fun httpCallStreaming(
         method: String,
@@ -630,6 +832,23 @@ class DshRpc(
         onProgress: (suspend (received: Long, total: Long) -> Unit)? = null,
     ): HttpResult = withContext(Dispatchers.IO) {
         val upperMethod = method.uppercase()
+        val lan = lanBridgeProvider?.invoke()
+        if (lan != null) {
+            // 局域网分片桥接一次请求拿全量，无增量进度可用
+            val res = httpCall(
+                method = upperMethod,
+                path = path,
+                body = body,
+                contentType = contentType,
+                extraHeaders = extraHeaders,
+                accept = accept,
+                timeoutMs = timeoutMs,
+            )
+            val size = res.bodyBytes.size.toLong()
+            onProgress?.invoke(size, if (size > 0) size else 0L)
+            return@withContext res
+        }
+
         val effectiveTimeout = timeoutMs.coerceAtLeast(5_000L)
         val callClient = bulkClient.newBuilder()
             .callTimeout(effectiveTimeout, TimeUnit.MILLISECONDS)
@@ -747,6 +966,37 @@ class DshRpc(
         onProgress: (suspend (received: Long, total: Long) -> Unit)? = null,
     ): FileHttpResult = withContext(Dispatchers.IO) {
         val upperMethod = method.uppercase()
+        val lan = lanBridgeProvider?.invoke()
+        if (lan != null) {
+            val res = httpCall(
+                method = upperMethod,
+                path = path,
+                body = body,
+                contentType = contentType,
+                extraHeaders = extraHeaders,
+                accept = accept,
+                timeoutMs = readTimeoutMs.coerceAtLeast(60_000L),
+            )
+            if (!res.isSuccessful) {
+                return@withContext FileHttpResult(
+                    code = res.code,
+                    contentType = res.contentType,
+                    headers = res.headers,
+                    errorBody = res.bodyString().take(16 * 1024),
+                )
+            }
+            destFile.parentFile?.mkdirs()
+            destFile.writeBytes(res.bodyBytes)
+            val size = res.bodyBytes.size.toLong()
+            onProgress?.invoke(size, size)
+            return@withContext FileHttpResult(
+                code = res.code,
+                bytesWritten = size,
+                contentType = res.contentType,
+                headers = res.headers,
+            )
+        }
+
         val effectiveReadTimeout = readTimeoutMs.coerceAtLeast(15_000L)
         // 使用独立 bulkClient 且清零 callTimeout：下载走独立物理连接与 bulk 泳道，不阻塞交互式 RPC 与重连；
         // 绑定协程取消句柄，一旦取消/断连立即 close 底层连接并触发中转侧 req-cancel。

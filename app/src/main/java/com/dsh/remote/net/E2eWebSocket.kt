@@ -45,6 +45,10 @@ class E2eWebSocket(
     private val hostHeader: String? = null,
     private val extraHeaders: Map<String, String> = emptyMap(),
     private val listener: Listener,
+    /** 非敏感泳道提示（如 `media`），供 quayremote 三泳道分流且不破坏零知识边界。 */
+    private val lane: String? = null,
+    /** 视频等已压缩二进制流可传 false（`z: "none"`），避免无谓 gzip；服务端若仍带 0x10 标志仍会正常解压。 */
+    private val compress: Boolean = true,
 ) {
     interface Listener {
         fun onOpen(response: Response)
@@ -187,6 +191,9 @@ class E2eWebSocket(
         if (!hostHeader.isNullOrBlank()) {
             reqBuilder.header("Host", hostHeader)
         }
+        if (!lane.isNullOrBlank()) {
+            reqBuilder.header("X-DSH-Lane", lane)
+        }
 
         val ws = client.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -203,7 +210,7 @@ class E2eWebSocket(
                         put("t", "init")
                         put("p", targetPathAndQuery)
                         put("h", initHeaders)
-                        put("z", "gzip")
+                        put("z", if (compress) "gzip" else "none")
                     }.toString().toByteArray(Charsets.UTF_8)
                     val frame = bound.sealC2s(E2eCrypto.FRAME_CONTROL, initPayload)
                     val wire = E2eCrypto.encodeLengthPrefixed(frame)
@@ -292,6 +299,11 @@ class E2eWebSocket(
         val obj = runCatching {
             json.parseToJsonElement(String(plaintext, Charsets.UTF_8)).jsonObject
         }.getOrNull() ?: return
+        (obj["renew"] as? JsonObject)?.let { renew ->
+            val psk = renew["psk"]?.jsonPrimitive?.content
+            val kid = renew["kid"]?.jsonPrimitive?.content
+            if (!psk.isNullOrBlank()) e2eSession.applyRenewal(psk, kid)
+        }
         when (obj["t"]?.jsonPrimitive?.content) {
             "pong" -> {
                 val upstreamAlive = obj["upstream"]?.jsonPrimitive?.booleanOrNull

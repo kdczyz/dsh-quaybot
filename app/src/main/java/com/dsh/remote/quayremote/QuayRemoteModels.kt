@@ -27,6 +27,22 @@ object QuayRemoteModels {
 
     internal val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
+    /** 宿主机在同账号下上报的局域网候选直连端点（仅同账号可见）。 */
+    @Serializable
+    data class LanEndpoint(
+        val ip: String,
+        val port: Int,
+        val proto: String = "http",
+        val family: Int = 4,
+        val cidr: String = "",
+        val iface: String = "",
+    ) {
+        fun baseUrl(): String {
+            val host = if (ip.contains(":") && !ip.startsWith("[")) "[$ip]" else ip
+            return "${proto.lowercase()}://$host:$port"
+        }
+    }
+
     /** 一台中转设备（对应网关 `/api/account/hosts` 返回的一条 host）。 */
     @Serializable
     data class Host(
@@ -38,6 +54,9 @@ object QuayRemoteModels {
         val online: Boolean = false,
         val agentConns: Int = 0,
         val disabled: Boolean = false,
+        val e2eKid: String = "",
+        val e2eFingerprint: String = "",
+        val lanEndpoints: List<LanEndpoint> = emptyList(),
     ) {
         /** 设备展示名：优先用户自定义 label，其次 deviceName，最后 hostId。 */
         val displayName: String
@@ -161,6 +180,21 @@ object QuayRemoteModels {
                 val h = el as? JsonObject ?: return@mapNotNull null
                 val hid = h["hostId"]?.jsonPrimitive?.content?.trim().orEmpty()
                 if (hid.isBlank()) return@mapNotNull null
+                val lanEndpoints = (h["lanEndpoints"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { le ->
+                    val lo = le as? JsonObject ?: return@mapNotNull null
+                    val ip = lo["ip"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val port = lo["port"]?.jsonPrimitive?.content?.toIntOrNull() ?: return@mapNotNull null
+                    val proto = lo["proto"]?.jsonPrimitive?.content?.trim()?.lowercase() ?: "http"
+                    if (ip.isBlank() || port !in 1..65535 || (proto != "http" && proto != "https")) return@mapNotNull null
+                    LanEndpoint(
+                        ip = ip,
+                        port = port,
+                        proto = proto,
+                        family = lo["family"]?.jsonPrimitive?.content?.toIntOrNull() ?: if (ip.contains(':')) 6 else 4,
+                        cidr = lo["cidr"]?.jsonPrimitive?.content.orEmpty(),
+                        iface = lo["iface"]?.jsonPrimitive?.content.orEmpty(),
+                    )
+                } ?: emptyList()
                 Host(
                     hostId = hid,
                     deviceName = h["deviceName"]?.jsonPrimitive?.content.orEmpty(),
@@ -170,6 +204,9 @@ object QuayRemoteModels {
                     online = h["online"]?.jsonPrimitive?.content?.equals("true", ignoreCase = true) == true,
                     agentConns = h["agentConns"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
                     disabled = h["disabled"]?.jsonPrimitive?.content?.equals("true", ignoreCase = true) == true,
+                    e2eKid = h["e2eKid"]?.jsonPrimitive?.content.orEmpty(),
+                    e2eFingerprint = h["e2eFingerprint"]?.jsonPrimitive?.content.orEmpty(),
+                    lanEndpoints = lanEndpoints,
                 )
             } ?: emptyList()
         }.getOrDefault(emptyList())

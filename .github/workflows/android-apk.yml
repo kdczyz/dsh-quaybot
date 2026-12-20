@@ -1,0 +1,113 @@
+# Android 统一签名 CI 与发行工作流
+# 需在仓库 Settings -> Secrets and variables -> Actions 配置：
+#   ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD
+name: Android APK CI
+
+on:
+  workflow_dispatch:
+  push:
+    tags: [ 'v*' ]
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+
+permissions:
+  contents: write
+
+env:
+  UNIFIED_CERT_SHA256: '11a1b609f512b00f5ecc5e2eab402d79fd4c349208bb10600b6c34dc1892fc48'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install SDK platform
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Require unified signing secrets on release tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$HAS_KEYSTORE" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_B64 secret; refusing to publish unsigned or mismatched release APK."
+            exit 1
+          fi
+
+      - name: Restore unified signing keystore
+        if: env.HAS_KEYSTORE != ''
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/quaybot-unified.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          cat > "$GITHUB_WORKSPACE/keystore.properties" <<EOF
+          storeFile=$KEYSTORE_PATH
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+          chmod 600 "$GITHUB_WORKSPACE/keystore.properties"
+
+      - name: Assemble release
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Verify APK signing fingerprint and generate checksum
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          APKSIGNER="$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | sort -V | tail -n 1)"
+          RELEASE_APK="$(ls -1 dist/QuayBot-*.apk | grep -v -- '-debug\.apk$' | grep -v -- '-full\.apk$' | grep -v -- '-devlog\.apk$' | head -n 1)"
+          echo "Verifying $RELEASE_APK"
+          CERTS="$("$APKSIGNER" verify --print-certs "$RELEASE_APK")"
+          echo "$CERTS"
+          if [ -n "$HAS_KEYSTORE" ] || [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            ACTUAL_SHA="$(printf '%s\n' "$CERTS" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2)}' | head -n 1)"
+            if [ "$ACTUAL_SHA" != "$UNIFIED_CERT_SHA256" ]; then
+              echo "::error::Signing cert SHA-256 mismatch! Expected $UNIFIED_CERT_SHA256, got $ACTUAL_SHA"
+              exit 1
+            fi
+          fi
+          (cd dist && sha256sum "$(basename "$RELEASE_APK")" > "$(basename "$RELEASE_APK").sha256")
+          cat "dist/$(basename "$RELEASE_APK").sha256"
+
+      - name: Upload GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/QuayBot-*.apk
+            dist/QuayBot-*.apk.sha256
+            !dist/QuayBot-*-debug.apk
+            !dist/QuayBot-*-full.apk
+            !dist/QuayBot-*-devlog.apk
+          generate_release_notes: true
+
+      - name: Cleanup keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/quaybot-unified.keystore" "$GITHUB_WORKSPACE/keystore.properties"

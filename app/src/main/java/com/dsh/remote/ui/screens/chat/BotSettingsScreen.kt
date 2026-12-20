@@ -2338,6 +2338,30 @@ private fun BotSystemSettings(vm: GatewayViewModel) {
                 }
             }
         }
+        BotSettingsCard(title = "本机 DSH 省电模式") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("省电模式", color = TextWhite, fontSize = 14.sp)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (vm.localDshPowerSave) {
+                            "已开启：切后台继续保活，划掉 App 卡片或退出时自动停止本机 DSH"
+                        } else {
+                            "默认关闭：退出或划掉 App 后本机 DSH 在后台继续运行"
+                        },
+                        color = TextGray,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = vm.localDshPowerSave,
+                    onCheckedChange = { vm.updateLocalDshPowerSave(it) },
+                    colors = SwitchDefaults.colors(checkedTrackColor = LinkBlue),
+                )
+            }
+        }
         Text(
             "这些字段直接保存到 dsh-quay-bot 的 system.config，并同步到 BotScreen 网关。管理员令牌和推送令牌不在手机端读取或展示。",
             color = TextGray,

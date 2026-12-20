@@ -60,6 +60,8 @@ class DshMux(
     private val baseUrl: String? = null,
     /** 每次（重新）建连前调用：重连 SSH、刷新 cookie。返回 true 才继续建 WS。 */
     private val beforeReconnect: (suspend () -> Boolean)? = null,
+    /** 局域网直连分片桥接（存在且可达时优先替代 SSH/单 WebSocket，避开 40KB TCP 断流）。 */
+    private val lanBridgeProvider: (() -> LanBridgeEndpoint?)? = null,
     /** 仅对显式勾选自签证书的网关放松 TLS 校验（默认关闭）。 */
     private val allowInsecureTls: Boolean = false,
     /** 可选端到端加密会话：非空时 `/api/remote.mux` 经 `/__dsh/ws` 全程端到端加密。 */
@@ -98,13 +100,16 @@ class DshMux(
     val onReconnected: SharedFlow<Unit> = _reconnected
 
     private var ws: GatewayWebSocket? = null
+    private var lanWs: LanMuxSocket? = null
     @Volatile var lastRxAt: Long = 0L
         private set
-    private fun activeSocketOpen(): Boolean = ws?.isOpen == true
-    private fun sendFrame(text: String): Boolean = ws?.send(text) ?: false
+    private fun activeSocketOpen(): Boolean = ws?.isOpen == true || lanWs?.isOpen == true
+    private fun sendFrame(text: String): Boolean = ws?.send(text) ?: lanWs?.send(text) ?: false
     private fun closeActiveSocket() {
         runCatching { ws?.close() }
+        runCatching { lanWs?.close() }
         ws = null
+        lanWs = null
     }
     private var eventsStreamId: String? = null
     private var genCounter = 0
@@ -310,16 +315,30 @@ class DshMux(
             }
         }
         _state.value = State.CONNECTING
-        val base = baseUrl?.trimEnd('/')
-        val wsBase = base
-            ?.replaceFirst("https://", "wss://")
-            ?.replaceFirst("http://", "ws://")
-            ?: "ws://127.0.0.1:$localPort"
-        val url = "$wsBase/api/remote.mux"
-        val hostHeader = hostHeaderProvider()
-        val socket = GatewayWebSocket(sharedWsClient, url, hostHeader, e2eSession = e2eSession)
-        ws = socket
-        val eventsFlow = socket.events
+        val lan = lanBridgeProvider?.invoke()
+        val socket: GatewayWebSocket?
+        val lanSocket: LanMuxSocket?
+        val eventsFlow: SharedFlow<GatewayWebSocket.WsEvent>
+        if (lan != null) {
+            socket = null
+            lanSocket = LanMuxSocket(lan, cookieProvider)
+            ws = null
+            lanWs = lanSocket
+            eventsFlow = lanSocket.events
+        } else {
+            val base = baseUrl?.trimEnd('/')
+            val wsBase = base
+                ?.replaceFirst("https://", "wss://")
+                ?.replaceFirst("http://", "ws://")
+                ?: "ws://127.0.0.1:$localPort"
+            val url = "$wsBase/api/remote.mux"
+            val hostHeader = hostHeaderProvider()
+            socket = GatewayWebSocket(sharedWsClient, url, hostHeader, e2eSession = e2eSession)
+            lanSocket = null
+            ws = socket
+            lanWs = null
+            eventsFlow = socket.events
+        }
         val opened = CompletableDeferred<Boolean>()
         val eventsDone = CompletableDeferred<Generation?>()
         // collector 结束即代表链路断开（Closed/Failed/异常），用它打断等待而不是 join 永久挂起
@@ -345,7 +364,7 @@ class DshMux(
                                 put("endpoint", EVENTS)
                                 put("payload", buildJsonObject { put("args", buildJsonObject {}) })
                             }
-                            socket.send(open.toString())
+                            if (lanSocket != null) lanSocket.send(open.toString()) else socket?.send(open.toString())
                             true
                         }
                         is GatewayWebSocket.WsEvent.Text -> {
@@ -371,7 +390,7 @@ class DshMux(
         }
 
         try {
-            socket.connect()
+            if (lanSocket != null) lanSocket.connect() else socket?.connect()
             // 任一条件先满足：打开成功 / 链路断开 / 15s 超时
             val didOpen = withTimeoutOrNull(15_000) {
                 kotlinx.coroutines.selects.select<Boolean> {
@@ -380,7 +399,7 @@ class DshMux(
                 }
             } ?: false
             if (!didOpen) {
-                runCatching { socket.close() }
+                runCatching { lanSocket?.close() ?: socket?.close() }
                 collector.cancel()
                 _state.value = State.RECONNECTING
                 return false
@@ -392,7 +411,7 @@ class DshMux(
                 }
             }
             if (gen == null) {
-                runCatching { socket.close() }
+                runCatching { lanSocket?.close() ?: socket?.close() }
                 collector.cancel()
                 _state.value = State.RECONNECTING
                 return false
@@ -412,13 +431,13 @@ class DshMux(
             abortPendingStreams("generation ended")
             return true
         } catch (e: Exception) {
-            runCatching { socket.close() }
+            runCatching { lanSocket?.close() ?: socket?.close() }
             collector.cancel()
             _state.value = State.RECONNECTING
             abortPendingStreams("connect failed: ${e.message}")
             return false
         } finally {
-            runCatching { socket.close() }
+            runCatching { lanSocket?.close() ?: socket?.close() }
             collector.cancel()
         }
     }

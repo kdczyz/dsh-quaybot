@@ -252,6 +252,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::vm.isInitialized) vm.onAppForegroundChanged(true)
+    }
+
+    override fun onStop() {
+        if (::vm.isInitialized) vm.onAppForegroundChanged(false)
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

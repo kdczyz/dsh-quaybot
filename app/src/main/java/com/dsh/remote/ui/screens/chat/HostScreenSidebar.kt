@@ -81,6 +81,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -95,9 +96,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -130,9 +133,15 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.dsh.remote.device.QuayAccessibilityService
 import com.dsh.remote.gateway.BotModeModels
+import com.dsh.remote.gateway.HostScreenCursorPos
+import com.dsh.remote.gateway.HostScreenCursorShape
+import com.dsh.remote.gateway.HostScreenStats
 import com.dsh.remote.gateway.HostScreenStreamState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import com.dsh.remote.ui.screens.LocalSidebarMoving
 import com.dsh.remote.ui.screens.LocalSidebarPresence
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -161,6 +170,10 @@ internal fun HostScreenSidebarCard(
     streamState: HostScreenStreamState,
     hostKey: String,
     isUsageTabActive: Boolean,
+    streamRequested: Boolean = false,
+    cursorPosFlow: StateFlow<HostScreenCursorPos> = rememberEmptyCursorPosFlow(),
+    cursorShapeFlow: StateFlow<HostScreenCursorShape> = rememberEmptyCursorShapeFlow(),
+    statsFlow: StateFlow<HostScreenStats> = rememberEmptyStatsFlow(),
     toggleBusy: Boolean = false,
     actionError: String? = null,
     onToggleEnabled: (Boolean) -> Unit = {},
@@ -228,16 +241,23 @@ internal fun HostScreenSidebarCard(
         }
     }
 
-    // 只要物理主屏幕处于启用状态，就保持 WebSocket 暖连接：
-    // 关闭侧边栏或切换标签仅发送 stream_pause 暂停视频帧，再次打开时 0 协商秒恢复。
-    LaunchedEffect(enabled, needVideo, pipActive, inAppFloating, streamState.connected) {
-        if (enabled) {
-            if (!streamState.connected) {
+    // 开启侧边栏不再自动建立远程屏幕连接，仅在用户主动打开画面/横屏/浮窗/全屏时按需连接；
+    // 关闭侧边栏或后台超时后由 ViewModel 自动断开释放资源。
+    LaunchedEffect(enabled, streamRequested, needVideo, fullscreenOpen, pipActive, inAppFloating, streamState.connected) {
+        if (!enabled) {
+            onCloseStream()
+            return@LaunchedEffect
+        }
+        val activeRequest = streamRequested || fullscreenOpen || pipActive || inAppFloating
+        if (activeRequest) {
+            if (!streamState.connected && (needVideo || fullscreenOpen || pipActive || inAppFloating)) {
                 onOpenStream()
             }
+            if (streamState.connected) {
+                onSetStreamPaused(!needVideo)
+            }
+        } else if (streamState.connected) {
             onSetStreamPaused(!needVideo)
-        } else {
-            onCloseStream()
         }
     }
 
@@ -351,6 +371,7 @@ internal fun HostScreenSidebarCard(
                         if (HostScreenPipController.inAppFloatingVisible) {
                             HostScreenPipController.closeInApp()
                         }
+                        onOpenStream()
                         fullscreenInitialLandscape = false
                         fullscreenOpen = true
                     },
@@ -361,6 +382,8 @@ internal fun HostScreenSidebarCard(
                     HostScreenTextureSurface(
                         onAttachSurface = onAttachSurface,
                         onDetachSurface = onDetachSurface,
+                        bufferWidth = if (streamState.codecName.equals("dsh1", true)) streamState.width else 0,
+                        bufferHeight = if (streamState.codecName.equals("dsh1", true)) streamState.height else 0,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -424,19 +447,52 @@ internal fun HostScreenSidebarCard(
                             fontWeight = FontWeight.Medium,
                         )
                     }
-                } else {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        if (streamState.cursorVisible) {
-                            drawHostLocalCursor(
-                                normX = streamState.cursorX,
-                                normY = streamState.cursorY,
-                                cursorBitmap = streamState.cursorBitmap,
-                                hotspotX = streamState.cursorHotspotX,
-                                hotspotY = streamState.cursorHotspotY,
-                                scaleFactor = 0.55f,
+                } else if (!streamRequested && !streamState.connected) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF07090F))
+                            .padding(horizontal = 12.dp),
+                    ) {
+                        Text(
+                            text = "物理主屏幕已就绪",
+                            color = TextWhite.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(LinkBlue)
+                                .clickable { onOpenStream() }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "打开画面",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
+                } else {
+                    HostLocalCursorOverlay(
+                        cursorPosFlow = cursorPosFlow,
+                        cursorShapeFlow = cursorShapeFlow,
+                        scaleFactor = 0.55f,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                     if (streamState.holderLabel.isNotBlank()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -500,6 +556,7 @@ internal fun HostScreenSidebarCard(
                         if (HostScreenPipController.inAppFloatingVisible) {
                             HostScreenPipController.closeInApp()
                         }
+                        onOpenStream()
                         fullscreenInitialLandscape = true
                         fullscreenOpen = true
                     },
@@ -521,6 +578,8 @@ internal fun HostScreenSidebarCard(
         HostScreenFullscreenDialog(
             hostKey = hostKey,
             streamState = streamState,
+            cursorPosFlow = cursorPosFlow,
+            statsFlow = statsFlow,
             initialLandscape = fullscreenInitialLandscape,
             onOpenStream = onOpenStream,
             onAttachSurface = onAttachSurface,
@@ -582,6 +641,9 @@ internal fun HostScreenTextureSurface(
     onAttachSurface: (Surface?) -> Unit,
     onDetachSurface: (Surface) -> Unit,
     modifier: Modifier = Modifier,
+    transformMatrix: android.graphics.Matrix? = null,
+    bufferWidth: Int = 0,
+    bufferHeight: Int = 0,
 ) {
     val latestAttach by rememberUpdatedState(onAttachSurface)
     val latestDetach by rememberUpdatedState(onDetachSurface)
@@ -603,12 +665,17 @@ internal fun HostScreenTextureSurface(
                 isOpaque = true
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        if (bufferWidth > 0 && bufferHeight > 0) {
+                            runCatching { st.setDefaultBufferSize(bufferWidth, bufferHeight) }
+                        }
                         val s = Surface(st)
                         activeSurface = s
                         latestAttach(s)
                     }
 
-                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                        transformMatrix?.let { setTransform(it) }
+                    }
 
                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                         activeSurface?.let {
@@ -623,6 +690,14 @@ internal fun HostScreenTextureSurface(
                 }
             }
         },
+        update = { tv ->
+            if (bufferWidth > 0 && bufferHeight > 0) {
+                tv.surfaceTexture?.let { runCatching { it.setDefaultBufferSize(bufferWidth, bufferHeight) } }
+            }
+            if (transformMatrix != null) {
+                tv.setTransform(transformMatrix)
+            }
+        },
         modifier = modifier,
     )
 }
@@ -630,6 +705,8 @@ internal fun HostScreenTextureSurface(
 private data class HostFullscreenParams(
     val hostKey: String,
     val streamState: HostScreenStreamState,
+    val cursorPosFlow: StateFlow<HostScreenCursorPos>,
+    val statsFlow: StateFlow<HostScreenStats>,
     val initialLandscape: Boolean,
     val onOpenStream: () -> Unit,
     val onAttachSurface: (Surface?) -> Unit,
@@ -645,6 +722,8 @@ private data class HostFullscreenParams(
 private fun HostScreenFullscreenDialog(
     hostKey: String,
     streamState: HostScreenStreamState,
+    cursorPosFlow: StateFlow<HostScreenCursorPos>,
+    statsFlow: StateFlow<HostScreenStats>,
     initialLandscape: Boolean,
     onOpenStream: () -> Unit,
     onAttachSurface: (Surface?) -> Unit,
@@ -658,6 +737,8 @@ private fun HostScreenFullscreenDialog(
     val latestParams = HostFullscreenParams(
         hostKey = hostKey,
         streamState = streamState,
+        cursorPosFlow = cursorPosFlow,
+        statsFlow = statsFlow,
         initialLandscape = initialLandscape,
         onOpenStream = onOpenStream,
         onAttachSurface = onAttachSurface,
@@ -693,6 +774,9 @@ private fun HostScreenFullscreenHost(
 ) {
     val hostKey = params.hostKey
     val streamState = params.streamState
+    val cursorPosFlow = params.cursorPosFlow
+    val statsFlow = params.statsFlow
+    var showDebugHud by remember { mutableStateOf(false) }
     val initialLandscape = params.initialLandscape
     val onOpenStream = params.onOpenStream
     val onAttachSurface = params.onAttachSurface
@@ -720,11 +804,12 @@ private fun HostScreenFullscreenHost(
     val screenH = streamState.height.coerceAtLeast(2)
 
     val gestureState = remember(hostKey) {
+        val initPos = cursorPosFlow.value
         RemoteScreenInteractionState(
             initialScreenW = screenW,
             initialScreenH = screenH,
-            initialCursorX = streamState.cursorX * screenW,
-            initialCursorY = streamState.cursorY * screenH,
+            initialCursorX = initPos.x * screenW,
+            initialCursorY = initPos.y * screenH,
         )
     }
     var syncedResolution by remember(hostKey) { mutableStateOf(0 to 0) }
@@ -800,16 +885,20 @@ private fun HostScreenFullscreenHost(
         gestureState.updateScreen(screenW, screenH)
     }
 
-    // 远端真实分辨率就绪后对齐光标像素坐标；触控模式下跟随服务端光标
-    LaunchedEffect(screenW, screenH, streamState.cursorX, streamState.cursorY, inputMode) {
+    // 远端真实分辨率就绪后对齐光标像素坐标；触控模式下跟随服务端光标（直接在协程收集，不触发重组）
+    LaunchedEffect(cursorPosFlow, screenW, screenH, inputMode) {
         val res = screenW to screenH
         if (syncedResolution != res) {
             syncedResolution = res
-            gestureState.setCursor(streamState.cursorX * screenW, streamState.cursorY * screenH, notify = false)
-        } else if (inputMode == VirtualScreenInputMode.TOUCH &&
-            gestureState.pointerVisual == PointerVisualState.IDLE
-        ) {
-            gestureState.setCursor(streamState.cursorX * screenW, streamState.cursorY * screenH, notify = false)
+            val initPos = cursorPosFlow.value
+            gestureState.setCursor(initPos.x * screenW, initPos.y * screenH, notify = false)
+        }
+        cursorPosFlow.collect { pos ->
+            if (inputMode == VirtualScreenInputMode.TOUCH &&
+                gestureState.pointerVisual == PointerVisualState.IDLE
+            ) {
+                gestureState.setCursor(pos.x * screenW, pos.y * screenH, notify = false)
+            }
         }
     }
 
@@ -1050,7 +1139,11 @@ private fun HostScreenFullscreenHost(
                     gestureState.updateViewport(viewportW, viewportH)
                 }
 
-                // 全屏主交互画布：与 BOT 模式共用同一套 RustDesk 风格手势状态机
+                // 全屏主交互画布：缩放/平移完全在 GPU graphicsLayer 与 Canvas draw 阶段读取，
+                // 避免捏合缩放期间重组整个全屏页面与 TextureView.setTransform 引发卡顿。
+                val showZoomReset by remember(gestureState) {
+                    derivedStateOf { gestureState.zoom > 1.04f }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1069,41 +1162,18 @@ private fun HostScreenFullscreenHost(
                             onHint = { hintToast = it },
                         ),
                 ) {
-                    val m = gestureState.metrics()
-                    HostScreenTextureSurface(
+                    HostScreenZoomableViewport(
+                        gestureState = gestureState,
+                        viewportW = viewportW,
+                        viewportH = viewportH,
+                        screenW = screenW,
+                        screenH = screenH,
+                        isDsh1 = streamState.codecName.equals("dsh1", true),
+                        inputMode = inputMode,
+                        takenOver = streamState.takenOver,
                         onAttachSurface = onAttachSurface,
                         onDetachSurface = onDetachSurface,
-                        modifier = Modifier
-                            .offset { IntOffset(m.left.roundToInt(), m.top.roundToInt()) }
-                            // 关键：size() 会被父 Box 的 constraints 夹回视口宽度，导致放大后
-                            // 画面「横向被挤压、纵向不缩小」且点击坐标错位。
-                            // wrapContentSize(unbounded) + requiredSize 让 TextureView 按真实
-                            // drawWidth/drawHeight 溢出父容器渲染，坐标映射与画面严格一致。
-                            .wrapContentSize(unbounded = true, align = Alignment.TopStart)
-                            .requiredSize(
-                                with(density) { m.drawWidth.toDp() },
-                                with(density) { m.drawHeight.toDp() },
-                            ),
                     )
-
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        if (inputMode == VirtualScreenInputMode.POINTER) {
-                            val pt = VirtualScreenCameraMath.cursorToViewport(
-                                m, screenW, screenH, gestureState.cursorX, gestureState.cursorY,
-                            )
-                            drawClassicMouseCursor(
-                                tip = pt,
-                                scale = if (streamState.takenOver) 1.05f else 0.85f,
-                                visualState = gestureState.pointerVisual,
-                            )
-                        } else {
-                            // 触控模式：只发送手势操作，不渲染远端鼠标指针；
-                            // 仅在手指按住期间显示触点反馈，松手立即清除。
-                            gestureState.touchPoint?.let { tip ->
-                                drawTouchIndicator(tip = tip, visualState = gestureState.pointerVisual)
-                            }
-                        }
-                    }
                 }
 
                 // —— HUD 控制栏：1:1 复刻 Bot 模式（竖屏顶部横排，横屏左侧竖排） ——
@@ -1111,10 +1181,11 @@ private fun HostScreenFullscreenHost(
                 val hudCapsuleBorder = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
                 val menuLabel = Color(0xFF9AA3B2)
                 val menuText = Color(0xFFF2F4F8)
-                val codecTag = if (streamState.codecName.isNotBlank()) {
-                    "${streamState.codecName.uppercase()} ${if (streamState.isHardware) "HW" else "SW"}"
-                } else {
-                    if (streamState.connected) "协商中" else "待连接"
+                val codecTag = when {
+                    streamState.fallbackLabel.isNotBlank() -> streamState.fallbackLabel
+                    streamState.codecName.isNotBlank() -> "${streamState.codecName.uppercase()} ${if (streamState.isHardware) "HW" else "SW"}"
+                    streamState.connected -> "协商中"
+                    else -> "待连接"
                 }
 
                 @Composable
@@ -1212,7 +1283,20 @@ private fun HostScreenFullscreenHost(
                                 fontFamily = FontFamily.Monospace,
                                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
                             )
-                            if (gestureState.zoom > 1.04f) {
+                            Text(
+                                text = if (showDebugHud) "隐藏性能统计" else "显示性能统计",
+                                color = Color(0xFF93C5FD),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        moreMenuExpanded = false
+                                        showDebugHud = !showDebugHud
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                            if (showZoomReset) {
                                 Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
                                 Text(
                                     text = "重置缩放 (${String.format("%.1fx", gestureState.zoom)})",
@@ -1323,8 +1407,19 @@ private fun HostScreenFullscreenHost(
                     }
                 }
 
+                if (showDebugHud) {
+                    HostScreenDebugHud(
+                        statsFlow = statsFlow,
+                        codecTag = codecTag,
+                        resolution = "${screenW}×${screenH}",
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = hudTopDp + 44.dp, end = maxOf(12.dp, hudEndDp)),
+                    )
+                }
+
                 // 缩放大于 1.0x 时显示快速复位角标
-                if (gestureState.zoom > 1.04f && !keyboardMode) {
+                if (showZoomReset && !keyboardMode) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = hudCapsuleColor,
@@ -1452,6 +1547,150 @@ private fun HostScreenFullscreenHost(
         }
     } else {
         fullscreenContent()
+    }
+}
+
+private val EMPTY_CURSOR_POS_FLOW = MutableStateFlow(HostScreenCursorPos())
+private val EMPTY_CURSOR_SHAPE_FLOW = MutableStateFlow(HostScreenCursorShape())
+private val EMPTY_STATS_FLOW = MutableStateFlow(HostScreenStats())
+
+@Composable
+private fun rememberEmptyCursorPosFlow(): StateFlow<HostScreenCursorPos> = EMPTY_CURSOR_POS_FLOW
+
+@Composable
+private fun rememberEmptyCursorShapeFlow(): StateFlow<HostScreenCursorShape> = EMPTY_CURSOR_SHAPE_FLOW
+
+@Composable
+private fun rememberEmptyStatsFlow(): StateFlow<HostScreenStats> = EMPTY_STATS_FLOW
+
+/**
+ * 零重组缩放/平移画布：
+ * `gestureState.metrics()` 仅在 `graphicsLayer`（RenderThread）与 `Canvas` draw 阶段读取，
+ * 捏合缩放与拖动时不会触发外层全屏 HUD 或 AndroidView 的重组与 Matrix 分配。
+ */
+@Composable
+private fun HostScreenZoomableViewport(
+    gestureState: RemoteScreenInteractionState,
+    viewportW: Float,
+    viewportH: Float,
+    screenW: Int,
+    screenH: Int,
+    isDsh1: Boolean,
+    inputMode: VirtualScreenInputMode,
+    takenOver: Boolean,
+    onAttachSurface: (Surface?) -> Unit,
+    onDetachSurface: (Surface) -> Unit,
+) {
+    val vw = viewportW.coerceAtLeast(1f)
+    val vh = viewportH.coerceAtLeast(1f)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val m = gestureState.metrics()
+                transformOrigin = TransformOrigin(0f, 0f)
+                scaleX = m.drawWidth / vw
+                scaleY = m.drawHeight / vh
+                translationX = m.left
+                translationY = m.top
+            },
+    ) {
+        HostScreenTextureSurface(
+            onAttachSurface = onAttachSurface,
+            onDetachSurface = onDetachSurface,
+            bufferWidth = if (isDsh1) screenW else 0,
+            bufferHeight = if (isDsh1) screenH else 0,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val m = gestureState.metrics()
+        if (inputMode == VirtualScreenInputMode.POINTER) {
+            val pt = VirtualScreenCameraMath.cursorToViewport(
+                m, screenW, screenH, gestureState.cursorX, gestureState.cursorY,
+            )
+            drawClassicMouseCursor(
+                tip = pt,
+                scale = if (takenOver) 1.05f else 0.85f,
+                visualState = gestureState.pointerVisual,
+            )
+        } else {
+            gestureState.touchPoint?.let { tip ->
+                drawTouchIndicator(tip = tip, visualState = gestureState.pointerVisual)
+            }
+        }
+    }
+}
+
+/** 独立叶子 Composable：光标位置高频变化仅触发本层重绘，绝不带动侧边栏与 TextureView 重组。 */
+@Composable
+private fun HostLocalCursorOverlay(
+    cursorPosFlow: StateFlow<HostScreenCursorPos>,
+    cursorShapeFlow: StateFlow<HostScreenCursorShape>,
+    scaleFactor: Float,
+    modifier: Modifier = Modifier,
+) {
+    val pos by cursorPosFlow.collectAsState()
+    val shape by cursorShapeFlow.collectAsState()
+    Canvas(modifier = modifier) {
+        if (pos.visible) {
+            drawHostLocalCursor(
+                normX = pos.x,
+                normY = pos.y,
+                cursorBitmap = shape.bitmap,
+                hotspotX = shape.hotspotX,
+                hotspotY = shape.hotspotY,
+                scaleFactor = scaleFactor,
+            )
+        }
+    }
+}
+
+/** 轻量性能调试浮层（默认关闭，从更多菜单切换）。 */
+@Composable
+private fun HostScreenDebugHud(
+    statsFlow: StateFlow<HostScreenStats>,
+    codecTag: String,
+    resolution: String,
+    modifier: Modifier = Modifier,
+) {
+    val s by statsFlow.collectAsState()
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xBB0F172A),
+        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
+        modifier = modifier,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Text(
+                text = "${s.fallbackLabel.ifBlank { codecTag }} · $resolution",
+                color = Color.White,
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            if (s.actualCodecName.isNotBlank()) {
+                Text(
+                    text = s.actualCodecName,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            Text(
+                text = "rx ${s.rxFps} / ren ${s.renderFps} fps · dec ${s.avgDecodeMs}ms · q ${s.queueDepth}",
+                color = Color(0xFF93C5FD),
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            Text(
+                text = "drop ${s.droppedRender} · kf ${s.keyframeRequests} · trunc ${s.truncatedDrops}" +
+                    if (s.awaitingRecovery) " · WAIT_KF" else "",
+                color = if (s.awaitingRecovery || s.truncatedDrops > 0) Color(0xFFFBBF24) else Color(0xFFCBD5E1),
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
     }
 }
 
