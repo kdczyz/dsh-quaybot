@@ -540,6 +540,11 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         return t
     }
 
+    /** 仅清掉已经处理完的那张票据，避免处理期间新到的回调票据被误清。 */
+    fun clearGithubTicket(ticket: String) {
+        if (pendingGithubTicket == ticket) pendingGithubTicket = null
+    }
+
     /** 账号会话失效需要重新登录的一次性事件：续票失败时发射，UI 收集后弹出 QuayRemote 登录框自愈。 */
     private val _reLoginPrompt = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 1)
     val reLoginPrompt: kotlinx.coroutines.flow.SharedFlow<String> get() = _reLoginPrompt

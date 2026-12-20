@@ -84,8 +84,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
-import com.dsh.remote.ui.screens.chat.BgBlack
 import com.dsh.remote.ui.screens.chat.BorderLight
+import com.dsh.remote.ui.screens.chat.MainBg
+import com.dsh.remote.ui.screens.chat.SidebarBg
 import com.dsh.remote.ui.screens.chat.BotAvatarModule
 import com.dsh.remote.ui.screens.chat.BotAvatarSizeState
 import com.dsh.remote.ui.screens.chat.chatContentTopPadding
@@ -553,7 +554,7 @@ fun ChatReplicaScreen(
                         ),
                     )
                 } else {
-                    drawRect(color = BgBlack)
+                    drawRect(color = MainBg)
                 }
             }
             // 左右滑动跟手 + 惯性：挂在根容器上，主页面任意位置都能左右滑开/收起侧边栏
@@ -661,7 +662,6 @@ fun ChatReplicaScreen(
         // ---- 左侧边栏（在主页面下层，常驻挂载；隐藏时跳过绘制、后台任务由 presence 控制；二次右拖可撑满全屏） ----
         ReplicaLeftSidebar(
                 modifier = Modifier
-                    .statusBarsPadding()
                     .sidebarDynamicWidth(
                         baseFraction = 0.82f,
                         expandProgress = { leftSidebarFullscreenFraction() },
@@ -672,7 +672,9 @@ fun ChatReplicaScreen(
                         depthShiftPx = revealDepthShiftPx,
                         maxBlurPx = revealMaxBlurPx,
                         blurCache = leftRevealBlurCache,
-                    ),
+                    )
+                    .background(SidebarBg)
+                    .statusBarsPadding(),
                 selectedMode = state.selectedMode,
                 onModeToggle = { actions.onModeToggle() },
                 onSelectMode = { actions.onSelectMode(it) },
@@ -848,7 +850,7 @@ fun ChatReplicaScreen(
                     maxCornerRadiusPx = pageCornerRadiusPx,
                 )
                 .fillMaxSize()
-                .background(BgBlack)
+                .background(MainBg)
                 .drawWithContent {
                     drawContent()
                     val f = resolveSidebarPageFraction(sidebarOffsetPx, sidebarWidthPx)
@@ -884,10 +886,10 @@ fun ChatReplicaScreen(
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.00f to BgBlack,
-                                0.55f to BgBlack.copy(alpha = 0.92f),
-                                0.82f to BgBlack.copy(alpha = 0.55f),
-                                1.00f to BgBlack.copy(alpha = 0f),
+                                0.00f to MainBg,
+                                0.55f to MainBg.copy(alpha = 0.92f),
+                                0.82f to MainBg.copy(alpha = 0.55f),
+                                1.00f to MainBg.copy(alpha = 0f),
                             )
                         )
                     )
@@ -914,7 +916,7 @@ fun ChatReplicaScreen(
                         val veilTop = (if (measuredTop >= 0f) measuredTop else fallbackTop).coerceAtLeast(0f)
                         if (veilTop < size.height) {
                             drawRect(
-                                color = BgBlack,
+                                color = MainBg,
                                 topLeft = Offset(0f, veilTop),
                                 size = Size(size.width, size.height - veilTop),
                             )
@@ -1042,6 +1044,13 @@ fun ChatReplicaScreen(
                 animateOffsetTo(sidebarWidthPx)
                 actions.onMenuClick()
                 onMenuClick()
+            },
+            onNewSessionClick = {
+                showSidebar = false
+                showRightSidebar = false
+                animateOffsetTo(0f)
+                // 复用「新建会话」动作：ViewModel 按当前会话所属工作区新建（当前工作区语义与侧栏新建一致）
+                actions.onNewSession()
             },
             onInviteClick = {
                 showSidebar = false

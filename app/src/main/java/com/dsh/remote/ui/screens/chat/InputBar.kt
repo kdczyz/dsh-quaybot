@@ -1,8 +1,10 @@
 package com.dsh.remote.ui.screens.chat
 
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -87,14 +89,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -102,6 +113,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -128,6 +140,9 @@ import com.dsh.remote.gateway.DshCards
 import com.dsh.remote.gateway.DshDeliverables
 import com.dsh.remote.gateway.LiveSession
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 物理弹簧缓动曲线：起手迅捷、落点无回弹过冲（对齐 `ai.html` `--spring-ease`）。 */
@@ -524,18 +539,33 @@ private fun SplitDockRow(
     }
 }
 
+// ---- 发送菜单玻璃卡片几何（卡片本体 186dp + 四周投影留白）----
+private val SendMenuCardWidth = 186.dp
+private val PopoverCardRadius = 18.dp
+private val PopoverShadowSide = 16.dp
+private val PopoverShadowBottom = 14.dp
+private val PopoverArrowHeight = 6.dp
+private val PopoverArrowOffset = 18.dp
+private val PopoverGlassLightTop = Color(0xF7FFFFFF)
+private val PopoverGlassLightBottom = Color(0xEEF4F6FA)
+private val PopoverGlassDarkBottom = Color(0xED13151A)
+
 /**
- * 发送菜单定位器：菜单作为一张卡片贴在**发送按钮正上方**，右边缘与输入卡片右边缘对齐。
- * anchorBounds 是整个输入卡片（Popup 在卡片 Box 内组合），所以：
- * - 底边 = 卡片顶边 - gap（浮在卡片上方）；
- * - 右边缘 = 卡片右边缘 - 12dp（与发送按钮右缘对齐）。
+ * 发送菜单定位器：卡片紧贴发送按钮正上方 [gapDp]，箭头指向按钮顶部，整体落在右下角。
+ * anchorBounds 是输入卡片（Popup 在卡片 Box 内组合），按钮位置由卡片右下角几何推出：
+ * 按钮 36dp、右距 12dp、底距 8dp。Popup 内容四周带投影留白，
+ * 底部留白 = 箭尖到弹窗底边（[PopoverShadowBottom]），右侧留白 = 卡片右缘到弹窗右缘（[PopoverShadowSide]）。
  */
 @Composable
 private fun rememberSendMenuProvider(gapDp: androidx.compose.ui.unit.Dp): PopupPositionProvider {
     val density = LocalDensity.current
     val gapPx = with(density) { gapDp.roundToPx() }
     val edgePx = with(density) { 12.dp.roundToPx() }
-    return remember(gapPx, edgePx) {
+    val buttonPx = with(density) { ComposerCircleButtonSize.roundToPx() }
+    val buttonInsetPx = with(density) { ComposerCircleButtonInset.roundToPx() }
+    val shadowSidePx = with(density) { PopoverShadowSide.roundToPx() }
+    val shadowBottomPx = with(density) { PopoverShadowBottom.roundToPx() }
+    return remember(gapPx, edgePx, buttonPx, buttonInsetPx, shadowSidePx, shadowBottomPx) {
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -543,9 +573,12 @@ private fun rememberSendMenuProvider(gapDp: androidx.compose.ui.unit.Dp): PopupP
                 layoutDirection: LayoutDirection,
                 popupContentSize: IntSize,
             ): IntOffset {
-                val x = (anchorBounds.right - edgePx - popupContentSize.width)
+                // 面板右缘与发送按钮右缘对齐（卡片右内缩 12dp），弹窗右上角再留投影边。
+                val x = (anchorBounds.right - edgePx + shadowSidePx - popupContentSize.width)
                     .coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
-                val y = (anchorBounds.top - gapPx - popupContentSize.height).coerceAtLeast(0)
+                // 箭尖 = 按钮顶边 - gap；箭尖在弹窗底边上方 shadowBottomPx。
+                val y = (anchorBounds.bottom - buttonInsetPx - buttonPx - gapPx
+                    + shadowBottomPx - popupContentSize.height).coerceAtLeast(0)
                 return IntOffset(x, y)
             }
         }
@@ -661,11 +694,16 @@ internal fun ReplicaInputBar(
     var previewAttachment by remember { mutableStateOf<PendingComposerAttachment?>(null) }
     // 主输入卡片自身高度（仅用于稳定高度口径；live 逐帧高度只给回到底部箭头定位）。
     var composerHeightForPadding by remember { mutableIntStateOf(0) }
-    // 运行中且有草稿时，点发送按钮展开「插话/排队/中断/分叉发送」四选菜单。
+    // 运行中且有草稿时，点发送按钮展开「插话/排队/分叉发送/中断会话」四选菜单。
     var sendMenuExpanded by remember { mutableStateOf(false) }
+    // 收起动画播放期间保持弹层挂载，动画结束后再卸载。
+    var sendMenuMounted by remember { mutableStateOf(false) }
     // 输入被清空或运行结束时自动收起发送菜单，避免菜单与按钮状态脱节。
     LaunchedEffect(isRunning, input.isBlank()) {
-        if (!isRunning || input.isBlank()) sendMenuExpanded = false
+        if (!isRunning || input.isBlank()) {
+            sendMenuExpanded = false
+            sendMenuMounted = false
+        }
     }
     if (tfv.text != input) {
         tfv = TextFieldValue(input, TextRange(input.length))
@@ -673,6 +711,7 @@ internal fun ReplicaInputBar(
 
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     val cardInteraction = remember { MutableInteractionSource() }
     val imeInsets = WindowInsets.ime
@@ -697,8 +736,20 @@ internal fun ReplicaInputBar(
     val hasReadyAttachment = pendingAttachments.any { it.status == AttachmentUploadStatus.READY }
     val hasText = input.isNotBlank()
     val canSend = (hasText || hasReadyAttachment) && !hasUploading && !hasFailed
+    val runningWithDraft = isRunning && canSend
     val expanded = (isFocused && !ignoreIme) || hasText || hasAttachments || effectiveImeVisible
     val isLight = DshTheme.isLight
+    // 草稿失效/附件上传中等情况导致按钮离开「展开菜单」态时，直接卸载弹层。
+    LaunchedEffect(runningWithDraft) {
+        if (!runningWithDraft) {
+            sendMenuExpanded = false
+            sendMenuMounted = false
+        }
+    }
+    // 发送菜单 / + 功能弹层都不抢窗口焦点（键盘保持展开），返回键由这里负责收起当前弹层。
+    BackHandler(enabled = sendMenuExpanded || addMenuExpanded) {
+        if (sendMenuExpanded) sendMenuExpanded = false else addMenuExpanded = false
+    }
 
     // `/` 斜杠触发识别与指令列表过滤
     val slashTrigger = remember(tfv.text, tfv.selection, isFocused, ignoreIme, addMenuExpanded) {
@@ -1168,7 +1219,6 @@ internal fun ReplicaInputBar(
                     //   - 运行中 + 有内容 → 点按展开四选菜单（插话/排队/中断/分叉发送）
                     //   - 空闲 + 有内容 → 直接发送
                     val runningEmpty = isRunning && !hasText && !hasAttachments
-                    val runningWithDraft = isRunning && canSend
                     when {
                         (!expanded && isRunning) || runningEmpty -> {
                             StopButton(
@@ -1183,7 +1233,10 @@ internal fun ReplicaInputBar(
                         runningWithDraft -> {
                             val menuInteraction = remember { MutableInteractionSource() }
                             ComposerIconButton(
-                                onClick = { sendMenuExpanded = true },
+                                onClick = {
+                                    sendMenuExpanded = true
+                                    sendMenuMounted = true
+                                },
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
                                     .padding(end = 12.dp, bottom = ComposerCircleButtonInset)
@@ -1229,51 +1282,46 @@ internal fun ReplicaInputBar(
                         }
                     }
 
-                    // 四选发送菜单：在发送按钮正上方展开一张卡片。
-                    if (sendMenuExpanded) {
-                        val menuProvider = rememberSendMenuProvider(gapDp = 10.dp)
+                    // 四选发送菜单：玻璃卡片紧贴发送按钮正上方 8dp，右下角原点弹出。
+                    if (sendMenuMounted) {
+                        val menuProvider = rememberSendMenuProvider(gapDp = 8.dp)
                         androidx.compose.ui.window.Popup(
                             popupPositionProvider = menuProvider,
                             onDismissRequest = { sendMenuExpanded = false },
-                            properties = PopupProperties(focusable = true),
+                            // 不抢焦点：展开卡片时输入框保持聚焦、软键盘不收起；
+                            // 点外部仍由弹窗自身的 ACTION_OUTSIDE 处理收起。
+                            properties = PopupProperties(focusable = false),
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = if (isLight) Color(0xFFFFFFFF) else SurfaceWhite,
-                                border = BorderStroke(1.dp, if (isLight) Color(0xFFE4E7EC) else BorderLight),
-                                shadowElevation = if (isLight) 10.dp else 16.dp,
-                                modifier = Modifier.width(200.dp),
-                            ) {
-                                // 四图标统一色（简约克制）：浅底蓝灰、深底亮蓝。
-                                val menuIconTint = if (isLight) Color(0xFF2563EB) else Color(0xFF7CB7FF)
-                                Column(modifier = Modifier.padding(6.dp)) {
-                                    SendModeMenuItem(
-                                        glyph = ComposerSvgGlyph.SEND_STEER,
-                                        label = "插话",
-                                        tint = menuIconTint,
-                                        isLight = isLight,
-                                    ) { sendMenuExpanded = false; onSendWithMode(input.trim(), "steer") }
-                                    SendModeMenuItem(
-                                        glyph = ComposerSvgGlyph.SEND_QUEUE,
-                                        label = "排队",
-                                        tint = menuIconTint,
-                                        isLight = isLight,
-                                    ) { sendMenuExpanded = false; onSendWithMode(input.trim(), "queue") }
-                                    SendModeMenuItem(
-                                        glyph = ComposerSvgGlyph.SEND_STOP,
-                                        label = "中断会话",
-                                        tint = menuIconTint,
-                                        isLight = isLight,
-                                    ) { sendMenuExpanded = false; onCancel() }
-                                    HorizontalDivider(color = if (isLight) Color(0xFFEDEFF3) else BorderLight)
-                                    SendModeMenuItem(
-                                        glyph = ComposerSvgGlyph.SEND_FORK,
-                                        label = "分叉发送",
-                                        tint = menuIconTint,
-                                        isLight = isLight,
-                                    ) { sendMenuExpanded = false; onSendFork(input.trim()) }
-                                }
+                            val collapseKeyboard = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
                             }
+                            SendModeMenu(
+                                open = sendMenuExpanded,
+                                isLight = isLight,
+                                activeMode = promptMode,
+                                onDismissed = { sendMenuMounted = false },
+                                onSteer = {
+                                    sendMenuExpanded = false
+                                    collapseKeyboard()
+                                    onSendWithMode(input.trim(), "steer")
+                                },
+                                onQueue = {
+                                    sendMenuExpanded = false
+                                    collapseKeyboard()
+                                    onSendWithMode(input.trim(), "queue")
+                                },
+                                onFork = {
+                                    sendMenuExpanded = false
+                                    collapseKeyboard()
+                                    onSendFork(input.trim())
+                                },
+                                onStop = {
+                                    sendMenuExpanded = false
+                                    collapseKeyboard()
+                                    onCancel()
+                                },
+                            )
                         }
                     }
                 }
@@ -1451,42 +1499,396 @@ private fun StopButton(
     }
 }
 
-/** 发送菜单中的一项：自绘 SVG 图标 + 文字，统一色、简约圆润，按下有明确按压反馈。 */
+// ---- 发送菜单动效：右下角原点弹性展开 + 菜单项逐项淡入（间隔 25ms）----
+private const val SendMenuOpenMs = 280
+private const val SendMenuFadeMs = 240
+private const val SendMenuExitMs = 160
+private const val SendMenuItemMs = 320
+private val SendMenuSpringEase = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)
+private val SendMenuFadeEase = CubicBezierEasing(0.25f, 1f, 0.5f, 1f)
+private val SendMenuItemEase = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+private val SendMenuItemDelayMs = intArrayOf(30, 55, 80, 105)
+
+/**
+ * 发送菜单玻璃卡片（深色 iOS 风格）：
+ * - 深炭半透明渐变底 + 极细高光描边 + 顶部内发光 + 多层扩散投影；
+ * - 从右下角（按钮一侧）以弹性曲线缩放展开，菜单项由下至上逐项淡入。
+ */
+@Composable
+private fun SendModeMenu(
+    open: Boolean,
+    isLight: Boolean,
+    activeMode: String?,
+    onDismissed: () -> Unit,
+    onSteer: () -> Unit,
+    onQueue: () -> Unit,
+    onFork: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val panelAnim = remember { Animatable(0f) }
+    val fadeAnim = remember { Animatable(0f) }
+    val itemAnims = remember { List(SendMenuItemDelayMs.size) { Animatable(0f) } }
+    var panelHeightPx by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(open) {
+        if (open) {
+            panelAnim.snapTo(0f)
+            fadeAnim.snapTo(0f)
+            itemAnims.forEach { it.snapTo(0f) }
+            launch { panelAnim.animateTo(1f, tween(SendMenuOpenMs, easing = SendMenuSpringEase)) }
+            launch { fadeAnim.animateTo(1f, tween(SendMenuFadeMs, easing = SendMenuFadeEase)) }
+            itemAnims.forEachIndexed { index, anim ->
+                launch {
+                    delay(SendMenuItemDelayMs[index].toLong())
+                    anim.animateTo(1f, tween(SendMenuItemMs, easing = SendMenuItemEase))
+                }
+            }
+        } else {
+            coroutineScope {
+                launch { fadeAnim.animateTo(0f, tween(SendMenuExitMs, easing = SendMenuFadeEase)) }
+                launch { panelAnim.animateTo(0f, tween(SendMenuExitMs, easing = SendMenuFadeEase)) }
+            }
+            onDismissed()
+        }
+    }
+
+    val density = LocalDensity.current
+    val cardWidthPx = with(density) { SendMenuCardWidth.toPx() }
+    val cardShape = RoundedCornerShape(PopoverCardRadius)
+    val glass = rememberGlassPopoverBrushes(isLight, cardWidthPx)
+    val dividerColor = glass.divider
+
+    Column(
+        modifier = Modifier
+            .width(SendMenuCardWidth + PopoverShadowSide * 2)
+            .graphicsLayer {
+                val p = panelAnim.value
+                val sc = 0.6f + 0.4f * p
+                val w = size.width.coerceAtLeast(1f)
+                val h = size.height.coerceAtLeast(1f)
+                // 原点在卡片本体右下角（面板底边与右缘的交点）。
+                transformOrigin = TransformOrigin(
+                    ((PopoverShadowSide.toPx() + cardWidthPx) / w).coerceIn(0f, 1f),
+                    ((PopoverShadowSide.toPx() + panelHeightPx.toFloat()) / h).coerceIn(0f, 1f),
+                )
+                scaleX = sc
+                scaleY = sc
+                translationY = 20.dp.toPx() * (1f - p)
+                alpha = fadeAnim.value.coerceIn(0f, 1f)
+            }
+            .drawBehind { drawGlassPopoverShadow(isLight, panelHeightPx, SendMenuCardWidth) }
+            .drawWithContent {
+                drawContent()
+                if (panelHeightPx > 0) {
+                    drawGlassPopoverArrow(isLight, panelHeightPx, SendMenuCardWidth, arrowAtStart = false)
+                }
+            },
+    ) {
+        Spacer(Modifier.height(PopoverShadowSide))
+        Box(
+            modifier = Modifier
+                .padding(horizontal = PopoverShadowSide)
+                .width(SendMenuCardWidth)
+                .onSizeChanged { panelHeightPx = it.height }
+                .glassPopoverSurface(isLight, cardShape, glass),
+        ) {
+            Column(modifier = Modifier.padding(8.dp)) {
+                SendModeMenuItem(
+                    glyph = ComposerSvgGlyph.SEND_STEER,
+                    label = "插话",
+                    isLight = isLight,
+                    isActive = activeMode == "steer",
+                    progress = { itemAnims[0].value },
+                    onClick = onSteer,
+                )
+                SendModeMenuItem(
+                    glyph = ComposerSvgGlyph.SEND_QUEUE,
+                    label = "排队",
+                    isLight = isLight,
+                    isActive = activeMode != "steer",
+                    progress = { itemAnims[1].value },
+                    onClick = onQueue,
+                )
+                SendModeMenuItem(
+                    glyph = ComposerSvgGlyph.SEND_FORK,
+                    label = "分叉发送",
+                    isLight = isLight,
+                    isActive = false,
+                    progress = { itemAnims[2].value },
+                    onClick = onFork,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .height(1.dp)
+                        .background(dividerColor),
+                )
+                SendModeMenuItem(
+                    glyph = ComposerSvgGlyph.SEND_STOP,
+                    label = "中断会话",
+                    isLight = isLight,
+                    isDanger = true,
+                    progress = { itemAnims[3].value },
+                    onClick = onStop,
+                )
+            }
+        }
+        Spacer(Modifier.height(PopoverArrowHeight + PopoverShadowBottom))
+    }
+}
+
+/** 发送菜单中的一项：1.5px 描边图标 + 14sp Medium 文字，按下/当前模式有浅色胶囊高亮。 */
 @Composable
 private fun SendModeMenuItem(
     glyph: ComposerSvgGlyph,
     label: String,
-    tint: Color,
     isLight: Boolean,
+    progress: () -> Float,
     onClick: () -> Unit,
+    isActive: Boolean = false,
+    isDanger: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(10.dp)
+    val highlight = when {
+        isDanger && pressed -> Color(0xFFFF6B6B).copy(alpha = 0.12f)
+        pressed -> if (isLight) Color(0xFF1F2937).copy(alpha = 0.06f) else Color.White.copy(alpha = 0.08f)
+        isActive -> if (isLight) Color(0xFF1F2937).copy(alpha = 0.05f) else Color.White.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+    val bg by animateColorAsState(highlight, tween(150), label = "sendMenuItemBg")
+    val textColor = when {
+        isDanger -> if (isLight) Color(0xFFD93A40) else Color(0xFFFF6B6B)
+        isLight -> Color(0xFF1F2937)
+        else -> Color.White
+    }
+    val iconTint = when {
+        isDanger -> if (isLight) Color(0xFFD93A40) else Color(0xFFFF5E5E)
+        isLight -> Color(0xFF3D4655)
+        else -> Color(0xFFE8EBF2).copy(alpha = 0.86f)
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .height(40.dp)
+            .graphicsLayer {
+                val p = progress().coerceIn(0f, 1f)
+                alpha = p
+                translationY = 8.dp.toPx() * (1f - p)
+            }
+            .clip(shape)
+            .background(bg)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .capsulePress(interaction, scaleDown = 0.97f)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp),
     ) {
-        ComposerSvgIcon(glyph, tint = tint, size = 20.dp)
+        ComposerSvgIcon(glyph, tint = iconTint, size = 20.dp)
+        Spacer(Modifier.width(10.dp))
         Text(
-            label,
-            fontSize = 13.sp,
+            text = label,
+            color = textColor,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-            color = if (isLight) Color(0xFF1F2937) else Color(0xFFE5E7EB),
+            lineHeight = 20.sp,
             maxLines = 1,
         )
     }
 }
 
+/** 玻璃弹层的画笔集合（深色：深炭半透明渐变；浅色：白玻璃）。 */
+private data class GlassPopoverBrushes(
+    val card: Brush,
+    val tint: Brush,
+    val border: Brush,
+    val divider: Color,
+)
+
+@Composable
+private fun rememberGlassPopoverBrushes(isLight: Boolean, widthPx: Float): GlassPopoverBrushes =
+    remember(isLight, widthPx) {
+        val card = if (isLight) {
+            Brush.linearGradient(
+                colors = listOf(PopoverGlassLightTop, PopoverGlassLightBottom),
+                start = Offset.Zero,
+                end = Offset(widthPx, widthPx * 1.4f),
+            )
+        } else {
+            Brush.linearGradient(
+                colorStops = arrayOf(
+                    0f to Color(0xF2272B36),
+                    0.5f to Color(0xEE1D2029),
+                    1f to PopoverGlassDarkBottom,
+                ),
+                start = Offset.Zero,
+                end = Offset(widthPx, widthPx * 1.4f),
+            )
+        }
+        val tint = if (isLight) {
+            Brush.verticalGradient(listOf(Color(0x0AFFFFFF), Color(0x00FFFFFF), Color(0x08000000)))
+        } else {
+            Brush.verticalGradient(listOf(Color(0x14FFFFFF), Color(0x00FFFFFF), Color(0x0A7CB7FF)))
+        }
+        val border: Brush = if (isLight) {
+            SolidColor(Color(0xFFE4E7EC))
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.18f),
+                    Color.White.copy(alpha = 0.10f),
+                    Color.White.copy(alpha = 0.06f),
+                ),
+            )
+        }
+        GlassPopoverBrushes(
+            card = card,
+            tint = tint,
+            border = border,
+            divider = if (isLight) Color(0x12000000) else Color.White.copy(alpha = 0.06f),
+        )
+    }
+
+/** 玻璃卡片本体：圆角裁切 + 渐变底 + 色偏渐变 + 高光描边 + 顶部内发光细线。 */
+private fun Modifier.glassPopoverSurface(
+    isLight: Boolean,
+    shape: Shape,
+    brushes: GlassPopoverBrushes,
+): Modifier = this
+    .clip(shape)
+    .background(brushes.card, shape)
+    .background(brushes.tint, shape)
+    .border(1.dp, brushes.border, shape)
+    .drawWithContent {
+        drawContent()
+        drawLine(
+            brush = Brush.horizontalGradient(
+                listOf(
+                    Color.Transparent,
+                    Color.White.copy(alpha = if (isLight) 0.55f else 0.16f),
+                    Color.Transparent,
+                ),
+            ),
+            start = Offset(18.dp.toPx(), 1.2.dp.toPx()),
+            end = Offset((size.width - 18.dp.toPx()).coerceAtLeast(18.dp.toPx()), 1.2.dp.toPx()),
+            strokeWidth = 1.dp.toPx(),
+        )
+    }
+
+/** 多层扩散投影（不依赖硬件模糊）：远层大范围 + 近层贴边，叠加出柔和落影。 */
+private fun DrawScope.drawGlassPopoverShadow(
+    isLight: Boolean,
+    panelHeightPx: Int,
+    cardWidth: Dp,
+) {
+    if (panelHeightPx <= 0) return
+    val side = PopoverShadowSide.toPx()
+    val cardW = cardWidth.toPx()
+    val cardH = panelHeightPx.toFloat()
+    val radius = PopoverCardRadius.toPx()
+    val layerAlpha = if (isLight) 0.020f else 0.032f
+    val farSpread = 13.dp.toPx()
+    for (i in 12 downTo 1) {
+        val f = i / 12f
+        val spread = farSpread * f
+        drawRoundRect(
+            color = Color.Black.copy(alpha = layerAlpha),
+            topLeft = Offset(side - spread, side - spread + 6.dp.toPx()),
+            size = Size(cardW + spread * 2, cardH + spread * 2),
+            cornerRadius = CornerRadius(radius + spread * 0.5f),
+        )
+    }
+    val nearSpread = 5.dp.toPx()
+    for (i in 5 downTo 1) {
+        val f = i / 5f
+        val spread = nearSpread * f
+        drawRoundRect(
+            color = Color.Black.copy(alpha = layerAlpha * 1.1f),
+            topLeft = Offset(side - spread, side - spread + 3.dp.toPx()),
+            size = Size(cardW + spread * 2, cardH + spread * 2),
+            cornerRadius = CornerRadius(radius + spread * 0.3f),
+        )
+    }
+}
+
+/** 指向锚点按钮的小三角箭头：底色接卡片底部，两侧描边与卡片边框同色；靠左或靠右定位。 */
+private fun DrawScope.drawGlassPopoverArrow(
+    isLight: Boolean,
+    panelHeightPx: Int,
+    cardWidth: Dp,
+    arrowAtStart: Boolean,
+) {
+    val side = PopoverShadowSide.toPx()
+    val cardLeft = side
+    val cardRight = side + cardWidth.toPx()
+    val cardBottom = side + panelHeightPx.toFloat()
+    val cx = if (arrowAtStart) {
+        cardLeft + PopoverArrowOffset.toPx()
+    } else {
+        cardRight - PopoverArrowOffset.toPx()
+    }
+    val half = 6.dp.toPx()
+    val h = PopoverArrowHeight.toPx()
+    val fill = if (isLight) PopoverGlassLightBottom else PopoverGlassDarkBottom
+    val baseY = cardBottom - 1.5.dp.toPx()
+    drawPath(
+        path = Path().apply {
+            moveTo(cx - half, baseY)
+            lineTo(cx + half, baseY)
+            lineTo(cx, cardBottom + h)
+            close()
+        },
+        color = fill,
+    )
+    val edge = if (isLight) Color(0xFFE4E7EC) else Color.White.copy(alpha = 0.10f)
+    drawPath(
+        path = Path().apply {
+            moveTo(cx - half, cardBottom)
+            lineTo(cx, cardBottom + h)
+            lineTo(cx + half, cardBottom)
+        },
+        color = edge,
+        style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+    )
+}
+
+/** 玻璃版 `+` 功能弹层：与发送菜单同款圆角、投影留边与箭头几何。 */
+private val AddMenuCardWidth = 276.dp
+private val AddMenuItemDelayMs = intArrayOf(30, 55, 80, 105, 130)
+
+@Composable
+private fun rememberAddMenuProvider(gapDp: Dp): PopupPositionProvider {
+    val density = LocalDensity.current
+    val gapPx = with(density) { gapDp.roundToPx() }
+    val shadowSidePx = with(density) { PopoverShadowSide.roundToPx() }
+    val shadowBottomPx = with(density) { PopoverShadowBottom.roundToPx() }
+    return remember(gapPx, shadowSidePx, shadowBottomPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                // 面板左缘与 + 按钮左缘对齐；弹窗左侧留投影边。
+                val x = (anchorBounds.left - shadowSidePx)
+                    .coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
+                // 箭尖 = 按钮顶边 - gap；箭尖在弹窗底边上方 shadowBottomPx。
+                val y = (anchorBounds.top - gapPx + shadowBottomPx - popupContentSize.height)
+                    .coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0))
+                return IntOffset(x, y)
+            }
+        }
+    }
+}
+
 /**
- * 重新设计的 `+` 功能弹出面板（全 SVG 矢量图标）：
+ * 玻璃版 `+` 功能弹层：
  * - 快捷三栏：相册 / 拍照 / 添加文件
- * - 工作区权限：锚定弹窗底边严格向上展开，展示中文预设（只读访问 / 工作区内修改 / 完全权限）
+ * - 工作区权限：点击展开内联预设（只读访问 / 工作区内修改 / 完全权限）
  * - 切换模型快捷入口
+ * 展开动画与发送菜单一致：左下角原点弹性展开，内容分组逐项淡入。
  */
 @Composable
 private fun AddButton(
@@ -1511,33 +1913,17 @@ private fun AddButton(
         animationSpec = tween(260, easing = SpringEase),
         label = "plusRotation",
     )
-    var permsExpanded by remember(menuExpanded) { mutableStateOf(false) }
-    val density = LocalDensity.current
-    val gapPx = with(density) { 10.dp.roundToPx() }
-    val bottomAnchoredProvider = remember(gapPx) {
-        object : PopupPositionProvider {
-            override fun calculatePosition(
-                anchorBounds: IntRect,
-                windowSize: IntSize,
-                layoutDirection: LayoutDirection,
-                popupContentSize: IntSize,
-            ): IntOffset {
-                val x = anchorBounds.left.coerceIn(
-                    0,
-                    (windowSize.width - popupContentSize.width).coerceAtLeast(0),
-                )
-                val y = (anchorBounds.top - gapPx - popupContentSize.height).coerceIn(
-                    0,
-                    (windowSize.height - popupContentSize.height).coerceAtLeast(0),
-                )
-                return IntOffset(x, y)
-            }
-        }
+    // 收起动画播放期间保持弹层挂载，动画结束后再卸载。
+    var menuMounted by remember { mutableStateOf(false) }
+    LaunchedEffect(menuExpanded) {
+        if (menuExpanded) menuMounted = true
     }
-    val menuBg = if (isLight) Color(0xFFFFFFFF) else SurfaceWhite
-    val menuBorder = if (isLight) Color(0xFFE4E7EC) else BorderLight
-    val tileBg = if (isLight) Color(0xFFF5F7FA) else ChipBg
-    val shadowColor = if (isLight) Color(0xFF0F172A).copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.45f)
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val collapseKeyboard = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
 
     Box {
         // 36dp 白底圆环 + 1dp 细描边，画布尺寸就是 36dp（不再被 48dp 最小可点尺寸撑开）
@@ -1559,185 +1945,371 @@ private fun AddButton(
             )
         }
 
-        if (menuExpanded) {
+        if (menuMounted) {
+            val provider = rememberAddMenuProvider(gapDp = 8.dp)
             Popup(
-                popupPositionProvider = bottomAnchoredProvider,
+                popupPositionProvider = provider,
                 onDismissRequest = { onMenuExpandedChange(false) },
-                properties = PopupProperties(focusable = true),
+                // 不抢焦点：展开 + 卡片时输入框保持聚焦、软键盘不收起；
+                // 点外部仍由弹窗自身的 ACTION_OUTSIDE 处理收起。
+                properties = PopupProperties(focusable = false),
             ) {
-                val shape = RoundedCornerShape(20.dp)
-                Surface(
-                    shape = shape,
-                    color = menuBg,
-                    border = BorderStroke(1.dp, menuBorder),
-                    modifier = Modifier
-                        .width(276.dp)
-                        .shadow(elevation = if (isLight) 12.dp else 18.dp, shape = shape, ambientColor = shadowColor, spotColor = shadowColor),
+                AddMenuCard(
+                    open = menuExpanded,
+                    isLight = isLight,
+                    modelName = modelName,
+                    permissionLabel = permissionLabel,
+                    permissionValue = permissionValue,
+                    permissionOptions = permissionOptions,
+                    onDismissed = { menuMounted = false },
+                    onPickAlbum = {
+                        onMenuExpandedChange(false)
+                        collapseKeyboard()
+                        onPickAlbum()
+                    },
+                    onTakePhoto = {
+                        onMenuExpandedChange(false)
+                        collapseKeyboard()
+                        onTakePhoto()
+                    },
+                    onPickFile = {
+                        onMenuExpandedChange(false)
+                        collapseKeyboard()
+                        onPickFile()
+                    },
+                    onSelectPermission = { value ->
+                        onMenuExpandedChange(false)
+                        collapseKeyboard()
+                        onSelectPermission(value)
+                    },
+                    onModelClick = {
+                        onMenuExpandedChange(false)
+                        collapseKeyboard()
+                        onModelClick()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** `+` 功能菜单的玻璃卡片：右下角（此处在左下）锚点展开，内容 5 组错峰淡入。 */
+@Composable
+private fun AddMenuCard(
+    open: Boolean,
+    isLight: Boolean,
+    modelName: String,
+    permissionLabel: String,
+    permissionValue: String,
+    permissionOptions: List<LiveSession.PermissionOption>,
+    onDismissed: () -> Unit,
+    onPickAlbum: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onPickFile: () -> Unit,
+    onSelectPermission: (String) -> Unit,
+    onModelClick: () -> Unit,
+) {
+    val panelAnim = remember { Animatable(0f) }
+    val fadeAnim = remember { Animatable(0f) }
+    val itemAnims = remember { List(AddMenuItemDelayMs.size) { Animatable(0f) } }
+    var panelHeightPx by remember { mutableIntStateOf(0) }
+    var permsExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(open) {
+        if (open) {
+            panelAnim.snapTo(0f)
+            fadeAnim.snapTo(0f)
+            itemAnims.forEach { it.snapTo(0f) }
+            launch { panelAnim.animateTo(1f, tween(SendMenuOpenMs, easing = SendMenuSpringEase)) }
+            launch { fadeAnim.animateTo(1f, tween(SendMenuFadeMs, easing = SendMenuFadeEase)) }
+            itemAnims.forEachIndexed { index, anim ->
+                launch {
+                    delay(AddMenuItemDelayMs[index].toLong())
+                    anim.animateTo(1f, tween(SendMenuItemMs, easing = SendMenuItemEase))
+                }
+            }
+        } else {
+            coroutineScope {
+                launch { fadeAnim.animateTo(0f, tween(SendMenuExitMs, easing = SendMenuFadeEase)) }
+                launch { panelAnim.animateTo(0f, tween(SendMenuExitMs, easing = SendMenuFadeEase)) }
+            }
+            onDismissed()
+        }
+    }
+
+    val density = LocalDensity.current
+    val cardWidthPx = with(density) { AddMenuCardWidth.toPx() }
+    val cardShape = RoundedCornerShape(PopoverCardRadius)
+    val glass = rememberGlassPopoverBrushes(isLight, cardWidthPx)
+    val textPrimary = if (isLight) Color(0xFF1F2937) else Color.White
+    val textMuted = if (isLight) Color(0xFF5B6472) else TextGray
+    val tileBg = if (isLight) Color(0xFFF3F5F9) else Color.White.copy(alpha = 0.055f)
+    val tilePressedBg = if (isLight) Color(0xFFE9EDF4) else Color.White.copy(alpha = 0.10f)
+    val tileBorder = if (isLight) Color(0xFFE7EAF0) else Color.White.copy(alpha = 0.07f)
+    val accentBlue = if (isLight) Color(0xFF2563EB) else Color(0xFF6EA8FF)
+    val accentPurple = if (isLight) Color(0xFF7C3AED) else Color(0xFFB18CFF)
+    val rowShape = RoundedCornerShape(12.dp)
+
+    Column(
+        modifier = Modifier
+            .width(AddMenuCardWidth + PopoverShadowSide * 2)
+            .graphicsLayer {
+                val p = panelAnim.value
+                val sc = 0.6f + 0.4f * p
+                val w = size.width.coerceAtLeast(1f)
+                val h = size.height.coerceAtLeast(1f)
+                // 原点在卡片左下角（+ 按钮一侧），向上向右弹出。
+                transformOrigin = TransformOrigin(
+                    (PopoverShadowSide.toPx() / w).coerceIn(0f, 1f),
+                    ((PopoverShadowSide.toPx() + panelHeightPx.toFloat()) / h).coerceIn(0f, 1f),
+                )
+                scaleX = sc
+                scaleY = sc
+                translationY = 20.dp.toPx() * (1f - p)
+                alpha = fadeAnim.value.coerceIn(0f, 1f)
+            }
+            .drawBehind { drawGlassPopoverShadow(isLight, panelHeightPx, AddMenuCardWidth) }
+            .drawWithContent {
+                drawContent()
+                if (panelHeightPx > 0) {
+                    drawGlassPopoverArrow(isLight, panelHeightPx, AddMenuCardWidth, arrowAtStart = true)
+                }
+            },
+    ) {
+        Spacer(Modifier.height(PopoverShadowSide))
+        Box(
+            modifier = Modifier
+                .padding(horizontal = PopoverShadowSide)
+                .width(AddMenuCardWidth)
+                .onSizeChanged { panelHeightPx = it.height }
+                .glassPopoverSurface(isLight, cardShape, glass),
+        ) {
+            Column(modifier = Modifier.padding(8.dp)) {
+                // 1. 媒体与文件三宫格
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        // 1. 媒体与文件三宫格（SVG 图标）
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                    AddMenuQuickTile(
+                        label = "相册",
+                        glyph = ComposerSvgGlyph.ALBUM,
+                        accent = Color(0xFF3B82F6),
+                        isLight = isLight,
+                        tileBg = tileBg,
+                        tilePressedBg = tilePressedBg,
+                        tileBorder = tileBorder,
+                        textPrimary = textPrimary,
+                        progress = { itemAnims[0].value },
+                        modifier = Modifier.weight(1f),
+                        onClick = onPickAlbum,
+                    )
+                    AddMenuQuickTile(
+                        label = "拍照",
+                        glyph = ComposerSvgGlyph.CAMERA,
+                        accent = Color(0xFF10B981),
+                        isLight = isLight,
+                        tileBg = tileBg,
+                        tilePressedBg = tilePressedBg,
+                        tileBorder = tileBorder,
+                        textPrimary = textPrimary,
+                        progress = { itemAnims[1].value },
+                        modifier = Modifier.weight(1f),
+                        onClick = onTakePhoto,
+                    )
+                    AddMenuQuickTile(
+                        label = "添加文件",
+                        glyph = ComposerSvgGlyph.FILE_CLIP,
+                        accent = Color(0xFFF59E0B),
+                        isLight = isLight,
+                        tileBg = tileBg,
+                        tilePressedBg = tilePressedBg,
+                        tileBorder = tileBorder,
+                        textPrimary = textPrimary,
+                        progress = { itemAnims[2].value },
+                        modifier = Modifier.weight(1f),
+                        onClick = onPickFile,
+                    )
+                }
+
+                // 2. 分隔线 + 工作区权限（点击展开内联预设列表）
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val p = itemAnims[3].value.coerceIn(0f, 1f)
+                            alpha = p
+                            translationY = 8.dp.toPx() * (1f - p)
+                        }
+                        .padding(top = 6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .height(1.dp)
+                            .background(glass.divider),
+                    )
+                    val rowInteraction = remember { MutableInteractionSource() }
+                    val rowPressed by rowInteraction.collectIsPressedAsState()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .clip(rowShape)
+                            .background(
+                                if (rowPressed || permsExpanded) {
+                                    if (isLight) Color(0xFF1F2937).copy(alpha = 0.05f) else Color.White.copy(alpha = 0.08f)
+                                } else {
+                                    Color.Transparent
+                                },
+                            )
+                            .clickable(interactionSource = rowInteraction, indication = null) { permsExpanded = !permsExpanded }
+                            .padding(horizontal = 10.dp),
+                    ) {
+                        ComposerSvgIcon(ComposerSvgGlyph.PERMISSION, tint = accentBlue, size = 20.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "工作区权限",
+                            color = textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(accentBlue.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
                         ) {
-                            AddMenuQuickTile(
-                                label = "相册",
-                                glyph = ComposerSvgGlyph.ALBUM,
-                                accent = Color(0xFF3B82F6),
-                                tileBg = tileBg,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    onMenuExpandedChange(false)
-                                    onPickAlbum()
-                                },
-                            )
-                            AddMenuQuickTile(
-                                label = "拍照",
-                                glyph = ComposerSvgGlyph.CAMERA,
-                                accent = Color(0xFF10B981),
-                                tileBg = tileBg,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    onMenuExpandedChange(false)
-                                    onTakePhoto()
-                                },
-                            )
-                            AddMenuQuickTile(
-                                label = "添加文件",
-                                glyph = ComposerSvgGlyph.FILE_CLIP,
-                                accent = Color(0xFFF59E0B),
-                                tileBg = tileBg,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    onMenuExpandedChange(false)
-                                    onPickFile()
-                                },
+                            Text(
+                                text = permissionLabel,
+                                color = accentBlue,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
                             )
                         }
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = if (permsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = textMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
 
-                        Spacer(Modifier.height(10.dp))
-                        HorizontalDivider(color = menuBorder)
-                        Spacer(Modifier.height(6.dp))
-
-                        // 2. 工作区权限切换（点击展开内联预设列表）
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                    AnimatedVisibility(
+                        visible = permsExpanded,
+                        enter = expandVertically(
+                            expandFrom = Alignment.Bottom,
+                            animationSpec = tween(200, easing = SpringEase),
+                        ) + fadeIn(tween(150)),
+                        exit = shrinkVertically(
+                            shrinkTowards = Alignment.Bottom,
+                            animationSpec = tween(180),
+                        ) + fadeOut(tween(120)),
+                    ) {
+                        val presets = LiveSession.localizePermissionOptions(permissionOptions)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { permsExpanded = !permsExpanded }
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                                .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
                         ) {
-                            ComposerSvgIcon(ComposerSvgGlyph.PERMISSION, tint = LinkBlue, size = 18.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Text("工作区权限", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = LinkBlue.copy(alpha = 0.14f),
-                            ) {
-                                Text(
-                                    text = permissionLabel,
-                                    color = LinkBlue,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                imageVector = if (permsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = TextGray,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-
-                        AnimatedVisibility(
-                            visible = permsExpanded,
-                            enter = expandVertically(
-                                expandFrom = Alignment.Bottom,
-                                animationSpec = tween(200, easing = SpringEase),
-                            ) + fadeIn(tween(150)),
-                            exit = shrinkVertically(
-                                shrinkTowards = Alignment.Bottom,
-                                animationSpec = tween(180),
-                            ) + fadeOut(tween(120)),
-                        ) {
-                            val presets = LiveSession.localizePermissionOptions(permissionOptions)
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 6.dp),
-                            ) {
-                                presets.forEach { opt ->
-                                    val selected = permissionValue == opt.value
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (selected) LinkBlue.copy(alpha = 0.12f) else tileBg)
-                                            .clickable {
-                                                onSelectPermission(opt.value)
-                                                onMenuExpandedChange(false)
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
+                            presets.forEach { opt ->
+                                val selected = permissionValue == opt.value
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            when {
+                                                selected -> accentBlue.copy(alpha = if (isLight) 0.10f else 0.14f)
+                                                isLight -> Color(0xFFF3F5F9)
+                                                else -> Color.White.copy(alpha = 0.045f)
+                                            },
+                                        )
+                                        .clickable { onSelectPermission(opt.value) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = opt.name.ifBlank { opt.value },
+                                            color = if (selected) accentBlue else textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                        if (opt.description.isNotBlank()) {
                                             Text(
-                                                text = opt.name.ifBlank { opt.value },
-                                                color = if (selected) LinkBlue else TextWhite,
-                                                fontSize = 13.sp,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                text = opt.description,
+                                                color = textMuted,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
-                                            if (opt.description.isNotBlank()) {
-                                                Text(
-                                                    text = opt.description,
-                                                    color = TextGray,
-                                                    fontSize = 11.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
                                         }
-                                        if (selected) {
-                                            Icon(Icons.Filled.Check, contentDescription = null, tint = LinkBlue, modifier = Modifier.size(16.dp))
-                                        }
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = accentBlue,
+                                            modifier = Modifier.size(16.dp),
+                                        )
                                     }
                                 }
                             }
                         }
-
-                        // 3. 切换模型快捷入口
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onMenuExpandedChange(false)
-                                    onModelClick()
-                                }
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
-                        ) {
-                            ComposerSvgIcon(ComposerSvgGlyph.MODEL, tint = Color(0xFFA855F7), size = 18.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Text("切换模型", color = TextWhite, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = modelName,
-                                color = TextGray,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
                     }
+                }
+
+                // 3. 切换模型快捷入口
+                val modelInteraction = remember { MutableInteractionSource() }
+                val modelPressed by modelInteraction.collectIsPressedAsState()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .graphicsLayer {
+                            val p = itemAnims[4].value.coerceIn(0f, 1f)
+                            alpha = p
+                            translationY = 8.dp.toPx() * (1f - p)
+                        }
+                        .clip(rowShape)
+                        .background(
+                            if (modelPressed) {
+                                if (isLight) Color(0xFF1F2937).copy(alpha = 0.05f) else Color.White.copy(alpha = 0.08f)
+                            } else {
+                                Color.Transparent
+                            },
+                        )
+                        .clickable(interactionSource = modelInteraction, indication = null, onClick = onModelClick)
+                        .padding(horizontal = 10.dp),
+                ) {
+                    ComposerSvgIcon(ComposerSvgGlyph.MODEL, tint = accentPurple, size = 20.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "切换模型",
+                        color = textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = modelName,
+                        color = textMuted,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
+        Spacer(Modifier.height(PopoverArrowHeight + PopoverShadowBottom))
     }
 }
 
@@ -1746,33 +2318,54 @@ private fun AddMenuQuickTile(
     label: String,
     glyph: ComposerSvgGlyph,
     accent: Color,
+    isLight: Boolean,
     tileBg: Color,
+    tilePressedBg: Color,
+    tileBorder: Color,
+    textPrimary: Color,
+    progress: () -> Float,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(14.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val bg by animateColorAsState(
+        targetValue = if (pressed) tilePressedBg else tileBg,
+        animationSpec = tween(140),
+        label = "addTileBg",
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(tileBg)
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 4.dp),
+            .graphicsLayer {
+                val p = progress().coerceIn(0f, 1f)
+                alpha = p
+                translationY = 8.dp.toPx() * (1f - p)
+            }
+            .clip(shape)
+            .background(bg, shape)
+            .border(1.dp, tileBorder, shape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .capsulePress(interaction, scaleDown = 0.96f)
+            .padding(vertical = 12.dp, horizontal = 4.dp),
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(accent.copy(alpha = 0.14f)),
+                .size(36.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(accent.copy(alpha = if (isLight) 0.12f else 0.18f))
+                .border(1.dp, accent.copy(alpha = if (isLight) 0.16f else 0.24f), RoundedCornerShape(11.dp)),
         ) {
-            ComposerSvgIcon(glyph, tint = accent, size = 18.dp)
+            ComposerSvgIcon(glyph, tint = accent, size = 19.dp)
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(7.dp))
         Text(
             text = label,
-            color = TextWhite,
-            fontSize = 12.sp,
+            color = textPrimary,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )

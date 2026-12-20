@@ -4072,4 +4072,3 @@ private fun PluginDetailSubpage(
         }
     }
 }
-

@@ -111,4 +111,15 @@ class LeftSidebarSearchTest {
         assertEquals(3, few.visible.size)
         assertEquals(0, few.foldedCount)
     }
+
+    @Test
+    fun compactRelativeTimeUsesShortUnitsForSidebarRows() {
+        val now = 1_700_000_000_000L
+        assertEquals("", formatRelativeTimeCompact(0L, now))
+        assertEquals("刚刚", formatRelativeTimeCompact(now - 20_000L, now))
+        assertEquals("7m", formatRelativeTimeCompact(now - 7 * 60_000L, now))
+        assertEquals("41m", formatRelativeTimeCompact(now - 41 * 60_000L, now))
+        assertEquals("6h", formatRelativeTimeCompact(now - 6 * 3600_000L, now))
+        assertEquals("11d", formatRelativeTimeCompact(now - 11 * 86_400_000L, now))
+    }
 }

@@ -209,14 +209,14 @@ internal fun RemoteMessageList(
             darkColorScheme(
                 primary = LinkBlue,
                 onPrimary = Color.White,
-                background = BgBlack,
+                background = MainBg,
                 onBackground = TextWhite,
                 onSurface = TextWhite,
                 onSurfaceVariant = TextGray,
                 // 消息区内的卡片/代码块用深灰卡片面；页面底色统一纯黑。
                 surface = SurfaceWhite,
                 surfaceVariant = ChipBg,
-                surfaceContainerLowest = BgBlack,
+                surfaceContainerLowest = MainBg,
                 surfaceContainerLow = SurfaceWhite,
                 surfaceContainer = SurfaceWhite,
                 surfaceContainerHigh = SurfaceWhite,

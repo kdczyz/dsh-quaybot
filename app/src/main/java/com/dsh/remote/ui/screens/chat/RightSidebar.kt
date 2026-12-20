@@ -932,7 +932,13 @@ private fun MinimalIconCircleButton(
         modifier = Modifier
             .size(32.dp)
             .clip(CircleShape)
-            .background(if (active) LinkBlue.copy(alpha = 0.13f) else ChipBg.copy(alpha = 0.8f))
+            .background(
+                when {
+                    active -> LinkBlue.copy(alpha = 0.13f)
+                    DshTheme.isLight -> ChipBg.copy(alpha = 0.8f)
+                    else -> TopControlBg
+                }
+            )
             .clickable(onClick = onClick),
     ) {
         Icon(
@@ -1154,7 +1160,8 @@ private fun RightSidebarModeTabs(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(11.dp))
-            .background(BorderLight.copy(alpha = if (DshTheme.isLight) 0.42f else 0.35f))
+            // 深色模式顶部「轨迹 / 性能用量」卡片统一 #353638 深灰；浅色保持原底色
+            .background(if (DshTheme.isLight) BorderLight.copy(alpha = 0.42f) else TopControlBg)
             .padding(3.dp),
     ) {
         SidebarModeTabPill(
@@ -1188,7 +1195,13 @@ private fun SidebarModeTabPill(
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .clip(shape)
-            .background(if (selected) SurfaceWhite else Color.Transparent)
+            .background(
+                when {
+                    !selected -> Color.Transparent
+                    DshTheme.isLight -> SurfaceWhite
+                    else -> TopControlBg
+                }
+            )
             .then(
                 if (selected) Modifier.border(0.5.dp, BorderLight.copy(alpha = 0.7f), shape)
                 else Modifier,

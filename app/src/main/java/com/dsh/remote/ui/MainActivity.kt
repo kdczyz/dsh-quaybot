@@ -52,6 +52,7 @@ import com.dsh.remote.ui.screens.chat.HostScreenPipContent
 import com.dsh.remote.ui.screens.chat.HostScreenPipController
 import com.dsh.remote.ui.screens.chat.LocalFullscreenOverlayController
 import com.dsh.remote.ui.screens.chat.ThinkingEffectPrefs
+import com.dsh.remote.ui.screens.feedback.ShakeFeedbackHost
 
 /** 空点击反馈：不绘制任何按压效果，用于全局取消灰色涟漪。 */
 private object NoRippleIndication : IndicationNodeFactory {
@@ -181,6 +182,8 @@ class MainActivity : ComponentActivity() {
                         Surface(modifier = Modifier.fillMaxSize()) {
                             GatewayApp(vm = vm)
                         }
+                        // 摇一摇反馈：前台任意页面摇动手机，从底部弹出问题反馈与建议抽屉。
+                        ShakeFeedbackHost()
                         val inPip = HostScreenPipController.isInPip
                         val inAppFloating = HostScreenPipController.inAppFloatingVisible
                         val botInPip = BotScreenPipController.isInPip
