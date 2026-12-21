@@ -1805,6 +1805,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                             }
                             when (bindRes) {
                                 is E2eSession.BindResult.Success -> {
+                                    pinMismatchPrompt = null
                                     activeRoute = routeSelection.route
                                     activeRouteLabel = if (routeSelection.route == com.dsh.remote.net.EndpointSelector.Route.LAN) {
                                         "局域网直连 · ${routeSelection.rttMs}ms"
@@ -1829,6 +1830,18 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                 is E2eSession.BindResult.AuthRejected -> {
                                     showErrorBanner("连接失败，点击重试")
                                     actionMessage = bindRes.reason
+                                    lastPinMismatch?.let { mismatch ->
+                                        pinMismatchPrompt = PinMismatchPrompt(
+                                            entry = currentEntry,
+                                            deviceId = mismatch.deviceId,
+                                            pinnedFingerprint = mismatch.pinnedFingerprint,
+                                            remoteFingerprint = mismatch.remoteFingerprint,
+                                            remoteSpk = mismatch.remoteSpk,
+                                            remoteKid = mismatch.remoteKid,
+                                            accountTicket = ticket,
+                                            reason = mismatch.reason,
+                                        )
+                                    }
                                     return@launch
                                 }
                                 is E2eSession.BindResult.Failed -> {
