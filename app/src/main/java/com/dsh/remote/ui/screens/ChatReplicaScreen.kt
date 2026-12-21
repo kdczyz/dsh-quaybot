@@ -1,9 +1,6 @@
 package com.dsh.remote.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +67,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -83,7 +82,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
+import kotlin.math.exp
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import com.dsh.remote.ui.screens.chat.BorderLight
 import com.dsh.remote.ui.screens.chat.MainBg
 import com.dsh.remote.ui.screens.chat.SidebarBg
@@ -221,10 +222,17 @@ fun ChatReplicaScreen(
     // BoxWithConstraints 内容跑起来之前就定下来了，所以宽在这里先算好。
     // 右侧侧边栏和左侧一样宽：82%（90% 时主页面窄条比 48px 圆角还窄，圆角描边显不出来）
     val density = LocalDensity.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val hostView = LocalView.current
     val screenWidthPx = with(density) {
         LocalConfiguration.current.screenWidthDp.dp.toPx()
+    }
+    val systemMaxFlingVelocityPx = remember(context) {
+        android.view.ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()
+    }
+    val maxFlingVelocityPx = remember(screenWidthPx, systemMaxFlingVelocityPx) {
+        resolveSidebarMaxFlingVelocityPx(screenWidthPx, systemMaxFlingVelocityPx)
     }
     val sidebarWidthPx = screenWidthPx * 0.82f
     val rightSidebarWidthPx = sidebarWidthPx
@@ -233,8 +241,6 @@ fun ChatReplicaScreen(
     // 瞬态 UI 状态：初始值取 state，之后由本函数内部改
     var showSidebar by remember { mutableStateOf(state.showLeftSidebar) }
     var showRightSidebar by remember { mutableStateOf(state.showRightSidebar) }
-    LaunchedEffect(showSidebar) { onLeftSidebarVisibilityChanged(showSidebar) }
-    LaunchedEffect(showRightSidebar) { onRightSidebarVisibilityChanged(showRightSidebar) }
     var isSidebarFullscreen by remember { mutableStateOf(false) }
     // 侧边栏当前位移（px）：唯一真值。拖动时每帧 1:1 跟随手指，松手后由弹簧动画直接写回。
     // 只读于 derivedStateOf / graphicsLayer / draw 阶段，拖动过程不触发内容重组。
@@ -301,7 +307,7 @@ fun ChatReplicaScreen(
     val navInsets = WindowInsets.navigationBars
 
     // 任意一侧侧边栏处于打开、拖动或落位动画中时，主会话页忽略键盘高度变化，避免侧边栏搜索框调起键盘时误抬升主页面与主输入框
-    val sidebarActive by remember {
+    val sidebarActiveState = remember {
         derivedStateOf {
             showSidebar || showRightSidebar || isSidebarAnimating || sidebarOffsetPx.absoluteValue > 0.5f
         }
@@ -324,9 +330,20 @@ fun ChatReplicaScreen(
         SidebarPresenceState(showLeftState, showRightState)
     }
 
-    // 打开侧边栏时自动收起主会话页键盘
+    // 仅在侧边栏静止后把显隐同步给宿主，避免滑开/收起动画中途触发 GatewayApp 整屏重组掉帧
+    LaunchedEffect(Unit) {
+        snapshotFlow { Triple(showSidebar, showRightSidebar, isDragging || isSidebarAnimating) }
+            .collect { (left, right, busy) ->
+                if (!busy) {
+                    onLeftSidebarVisibilityChanged(left)
+                    onRightSidebarVisibilityChanged(right)
+                }
+            }
+    }
+
+    // 打开侧边栏时自动收起主会话页键盘（键盘未弹出时不发无效 IPC，避免连续短滑卡顿）
     LaunchedEffect(showSidebar, showRightSidebar) {
-        if (showSidebar || showRightSidebar) {
+        if ((showSidebar || showRightSidebar) && imeInsets.getBottom(density) > 0) {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
         }
@@ -351,7 +368,7 @@ fun ChatReplicaScreen(
                 navigationBottomPx = navInsets.getBottom(density),
                 inputBarHeightPx = inputBarHeightPx,
                 barPaddingPx = with(density) { 16.dp.roundToPx() },
-                ignoreIme = sidebarActive,
+                ignoreIme = sidebarActiveState.value,
             )
         }.collect { totalPx: Int ->
             bottomContentPaddingState.value = with(density) { totalPx.toDp() }
@@ -379,35 +396,55 @@ fun ChatReplicaScreen(
             sidebarOffsetPx = targetPx
             snapJob = null
             isSidebarAnimating = false
+            sidebarMotion.moving = isDragging
             return
         }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val anim = Animatable(startPx, visibilityThreshold = 0.5f)
-                // 原生边界截断：甩动撞到锚点边界（如关闭左栏撞到 0f）立刻结束动画，
-                // 不再在边界外空跑数百毫秒过冲收敛，确保连续切换零等待。
-                anim.updateBounds(lowerBound = minPx, upperBound = maxPx)
-                anim.animateTo(
-                    targetValue = targetPx,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
+                // 使用与 Compose spring(DampingRatioNoBouncy, stiffness) 一致的临界阻尼解析解，
+                // 但对单帧 dt 做 32ms 上限钳位：流畅帧下与原动画完全一致，
+                // 连续短滑若首帧被主线程/GPU 卡住，也不会一口气跳到终点变成瞬时展开。
+                var current = startPx
+                var velocity = initialVelocityPx
+                var lastFrameNanos = 0L
+                val thresholdPx = 0.5f
+                while (true) {
+                    val frameNanos = withFrameNanos { it }
+                    if (lastFrameNanos == 0L) {
+                        lastFrameNanos = frameNanos
+                        continue
+                    }
+                    val dtNanos = (frameNanos - lastFrameNanos).coerceIn(0L, SidebarMaxFrameStepNanos)
+                    lastFrameNanos = frameNanos
+                    if (dtNanos == 0L) continue
+                    val dtSec = dtNanos / 1_000_000_000f
+                    val step = stepCriticallyDampedSpring(
+                        current = current,
+                        velocity = velocity,
+                        target = targetPx,
                         stiffness = stiffness,
-                        visibilityThreshold = 0.5f,
-                    ),
-                    initialVelocity = initialVelocityPx,
-                ) {
-                    sidebarOffsetPx = value.coerceIn(minPx, maxPx)
+                        dtSec = dtSec,
+                        minPx = minPx,
+                        maxPx = maxPx,
+                        visibilityThreshold = thresholdPx,
+                    )
+                    current = step.value
+                    velocity = step.velocity
+                    sidebarOffsetPx = current
+                    if (step.finished) break
                 }
                 sidebarOffsetPx = targetPx
             } finally {
                 if (snapJob === coroutineContext[Job]) {
                     snapJob = null
                     isSidebarAnimating = false
+                    sidebarMotion.moving = isDragging
                 }
             }
         }
         snapJob = job
         isSidebarAnimating = true
+        sidebarMotion.moving = true
         job.start()
     }
 
@@ -423,12 +460,17 @@ fun ChatReplicaScreen(
         animateSidebarTo(targetPx, 0f, minPx, maxPx, stiffness = SidebarToggleStiffness)
     }
 
-    // 横竖屏切换 / 屏幕尺寸变化：停在锚点上的侧栏重新对齐到新的宽度（含全屏态）
+    // 横竖屏切换 / 屏幕尺寸变化：仅在静止态把侧栏重新对齐到新的宽度（含全屏态），避免拖动或动画途中瞬移
     LaunchedEffect(screenWidthPx) {
-        sidebarOffsetPx = when {
-            sidebarOffsetPx > 0f -> if (isSidebarFullscreen) screenWidthPx else sidebarWidthPx
-            sidebarOffsetPx < 0f -> if (isSidebarFullscreen) -screenWidthPx else -rightSidebarWidthPx
-            else -> 0f
+        if (!isDragging && !isSidebarAnimating) {
+            sidebarOffsetPx = resolveSidebarRealignOffsetPx(
+                showLeft = showSidebar,
+                showRight = showRightSidebar,
+                isFullscreen = isSidebarFullscreen,
+                sidebarWidthPx = sidebarWidthPx,
+                rightSidebarWidthPx = rightSidebarWidthPx,
+                screenWidthPx = screenWidthPx,
+            )
         }
     }
 
@@ -450,7 +492,7 @@ fun ChatReplicaScreen(
 
     // 系统返回键：侧边栏打开/拖动时优先收起侧边栏（LeftSidebar 内的设置/账号面板 BackHandler 后注册，优先处理）。
     // 用独立小组件读取状态，避免拖动边界变化时重组整个 ChatReplicaScreen。
-    SidebarBackHandler(active = { sidebarActive }, onBack = closeSidebars)
+    SidebarBackHandler(active = { sidebarActiveState.value }, onBack = closeSidebars)
 
     // ---- 跟手拖拽：1:1 位移 + 两段式全屏 + 两次滑动规则（关闭后可立即连续滑向另一侧） ----
     // 静止开着左栏/右栏时再次拖拽：可向内收起（不误穿另一侧），也可继续向外拉到 100% 全屏并给震动反馈；
@@ -488,7 +530,7 @@ fun ChatReplicaScreen(
         }
     }
 
-    // ---- 松手落位：速度阈值 400px/s（300–500 区间）+ 50%/全屏位置阈值，弹簧继承初速度 ----
+    // ---- 松手落位：速度阈值 400px/s（300–500 区间）+ 50%/全屏位置阈值，弹簧继承手指初速度（原始方案） ----
     fun finishSwipe(velocityPx: Float) {
         isDragging = false
         swipeArmedSide = 0
@@ -569,9 +611,12 @@ fun ChatReplicaScreen(
             .sidebarSwipeGesture(
                 // 屏幕宽/旋转变化时重启手势，避免闭包抓到旧宽度
                 key = sidebarWidthPx to screenWidthPx,
+                maxFlingVelocityPx = maxFlingVelocityPx,
                 // 方向预挂载：先把这一侧的侧栏挂上，并冻结流式刷新和键盘，
                 // 把首次挂载整棵侧栏的开销落在页面静止的帧里
                 onSwipeArmed = { direction ->
+                    // 同步置位 moving，避免子侧栏 presence 先翻转而异步 snapshotFlow 尚未跟上
+                    sidebarMotion.moving = true
                     // 中间页或刚触发关闭正在收起时，允许立刻按新方向预激活目标侧
                     if (!showSidebar && !showRightSidebar) {
                         swipeArmedSide = direction
@@ -592,6 +637,7 @@ fun ChatReplicaScreen(
                     snapJob = null
                     isSidebarAnimating = false
                     isDragging = true
+                    sidebarMotion.moving = true
                     val session = resolveSwipeStartState(
                         showLeft = showSidebar,
                         showRight = showRightSidebar,
@@ -610,6 +656,7 @@ fun ChatReplicaScreen(
                         finishSwipe(velocityPx)
                     } else {
                         isDragging = false
+                        sidebarMotion.moving = isSidebarAnimating
                         swipeArmedSide = 0
                         dragAllowFullscreen = false
                         dragInFullscreenZone = false
@@ -642,8 +689,8 @@ fun ChatReplicaScreen(
         val verticalShrinkPx = with(density) { 24.dp.toPx() }
         // 侧栏「从屏幕内向外推出」的起始压深：展开初段先向屏幕内侧压 28dp，到位归 0
         val revealDepthShiftPx = with(density) { 28.dp.toPx() }
-        // 侧栏「由模糊变清晰」的最大模糊半径：展开初段最糊，随展开线性退到 0，到位释放离屏缓冲
-        val revealMaxBlurPx = with(density) { 18.dp.toPx() }
+        // 侧栏「由模糊变清晰」的最大模糊半径：控制在 10dp 以降低首帧离屏高斯模糊开销
+        val revealMaxBlurPx = with(density) { 10.dp.toPx() }
         val leftRevealBlurCache = remember { SidebarBlurCache() }
         val rightRevealBlurCache = remember { SidebarBlurCache() }
 
@@ -906,7 +953,7 @@ fun ChatReplicaScreen(
                     .matchParentSize()
                     .onGloballyPositioned { veilOriginInRootPx = it.positionInRoot().y }
                     .drawBehind {
-                        val imePx = if (sidebarActive) 0 else imeInsets.getBottom(this)
+                        val imePx = if (sidebarActiveState.value) 0 else imeInsets.getBottom(this)
                         val bottomPx = maxOf(imePx, navInsets.getBottom(this))
                         // 首选实测：主输入卡片上边缘（换算到这张画布的坐标）就是遮罩上边界，
                         // 遮罩严格从输入框上沿拉起，不进入卡片内部。
@@ -932,7 +979,7 @@ fun ChatReplicaScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .offset {
-                        val imePx = if (sidebarActive) 0 else imeInsets.getBottom(this)
+                        val imePx = if (sidebarActiveState.value) 0 else imeInsets.getBottom(this)
                         val bottomPx = maxOf(imePx, navInsets.getBottom(this))
                         // 没测到整摞高度时退回输入卡片高度（斜杠菜单未展开时两者一致）
                         val stackPx = if (inputStackHeightPx > 0) inputStackHeightPx else inputBarHeightPx
@@ -948,54 +995,14 @@ fun ChatReplicaScreen(
                     },
             )
 
-            // 悬浮底部输入栏（在 layout 阶段跟随键盘高度变化，顺滑零重组）
-            ReplicaInputBar(
-                input = state.input,
-                onInputChange = { actions.onInputChange(it) },
-                onSend = { actions.onSend(it) },
-                onSendWithMode = { text, modeOverride -> actions.onSendWithMode(text, modeOverride) },
-                onSendFork = { text -> actions.onSendFork(text) },
-                onCancel = { actions.onCancel() },
-                isRunning = state.isRunning,
-                promptMode = state.promptMode,
-                onPromptModeToggle = { actions.onPromptModeToggle() },
-                queuedItems = state.queuedItems,
-                onSteerQueuedItem = { actions.onSteerQueuedItem(it) },
-                onEditQueuedItem = { id, txt -> actions.onEditQueuedItem(id, txt) },
-                onRemoveQueuedItem = { actions.onRemoveQueuedItem(it) },
-                onSteerAllQueued = { actions.onSteerAllQueued() },
-                modelName = state.currentModelName,
-                mentionCandidates = state.mentionCandidates,
-                permissionLabel = state.permissionLabel,
-                permissionValue = state.permissionValue,
-                permissionOptions = state.permissionOptions,
-                pendingAttachments = state.pendingAttachments,
-                slashCommands = state.slashCommands,
-                slashSkills = state.slashSkills,
-                onSlashMenuOpen = { actions.onSlashMenuOpen() },
-                onModelClick = { actions.onModelClick() },
-                onPermissionClick = { actions.onPermissionClick() },
-                onSelectPermission = { actions.onSelectPermission(it) },
-                onPickAlbum = { actions.onPickAlbum() },
-                onTakePhoto = { actions.onTakePhoto() },
-                onPickFile = { actions.onPickFile() },
-                onRemoveAttachment = { actions.onRemoveAttachment(it) },
-                onRetryAttachment = { actions.onRetryAttachment(it) },
-                onOpenAttachmentExternal = { actions.onOpenAttachmentExternal(it) },
-                onExecuteSlashCommand = { actions.onExecuteSlashCommand(it) },
-                onOpenFeedback = { actions.onOpenFeedback() },
-                todos = state.todos,
-                runningCommands = state.runningCommands,
-                onInterruptCommand = { actions.onInterruptCommand(it) },
-                ignoreIme = sidebarActive,
-                onCardHeightChanged = { inputBarHeightPx = it },
-                onComposerHeightChanged = { composerHeightPx = it },
-                onComposerTopChanged = { composerTopInRootPx = it },
+            // 悬浮底部输入栏（在 layout 阶段跟随键盘高度变化，顺滑零重组）；
+            // ignoreIme 状态读取下沉到 InputBarSlot 叶子，避免侧栏位移刚过 0.5px 时重组整屏。
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
                     .offset {
-                        val imePx = if (sidebarActive) 0 else imeInsets.getBottom(this)
+                        val imePx = if (sidebarActiveState.value) 0 else imeInsets.getBottom(this)
                         val bottomPx = maxOf(imePx, navInsets.getBottom(this))
                         IntOffset(0, -bottomPx)
                     }
@@ -1003,7 +1010,56 @@ fun ChatReplicaScreen(
                     // 在 padding 之后量：得到整摞输入栏（斜杠菜单 + dock + 卡片）的内容高度，
                     // 给「回到底部」箭头定位用，不影响 bottomContentPaddingDp 那套卡片高度口径
                     .onSizeChanged { inputStackHeightPx = it.height }
-            )
+            ) {
+                InputBarSlot(ignoreImeState = sidebarActiveState) { ignoreIme ->
+                    ReplicaInputBar(
+                        input = state.input,
+                        onInputChange = { actions.onInputChange(it) },
+                        onSend = { actions.onSend(it) },
+                        onSendWithMode = { text, modeOverride -> actions.onSendWithMode(text, modeOverride) },
+                        onSendFork = { text -> actions.onSendFork(text) },
+                        onCancel = { actions.onCancel() },
+                        isRunning = state.isRunning,
+                        promptMode = state.promptMode,
+                        onPromptModeToggle = { actions.onPromptModeToggle() },
+                        queuedItems = state.queuedItems,
+                        onSteerQueuedItem = { actions.onSteerQueuedItem(it) },
+                        onEditQueuedItem = { id, txt -> actions.onEditQueuedItem(id, txt) },
+                        onRemoveQueuedItem = { actions.onRemoveQueuedItem(it) },
+                        onSteerAllQueued = { actions.onSteerAllQueued() },
+                        modelName = state.currentModelName,
+                        mentionCandidates = state.mentionCandidates,
+                        permissionLabel = state.permissionLabel,
+                        permissionValue = state.permissionValue,
+                        permissionOptions = state.permissionOptions,
+                        pendingAttachments = state.pendingAttachments,
+                        slashCommands = state.slashCommands,
+                        slashSkills = state.slashSkills,
+                        onSlashMenuOpen = { actions.onSlashMenuOpen() },
+                        onModelClick = { actions.onModelClick() },
+                        onPermissionClick = { actions.onPermissionClick() },
+                        onSelectPermission = { actions.onSelectPermission(it) },
+                        onPickAlbum = { actions.onPickAlbum() },
+                        onTakePhoto = { actions.onTakePhoto() },
+                        onPickFile = { actions.onPickFile() },
+                        onRemoveAttachment = { actions.onRemoveAttachment(it) },
+                        onRetryAttachment = { actions.onRetryAttachment(it) },
+                        onOpenAttachmentExternal = { actions.onOpenAttachmentExternal(it) },
+                        onExecuteSlashCommand = { actions.onExecuteSlashCommand(it) },
+                        onOpenFeedback = { actions.onOpenFeedback() },
+                        todos = state.todos,
+                        goal = state.goal,
+                        planMode = state.planMode,
+                        runningCommands = state.runningCommands,
+                        onInterruptCommand = { actions.onInterruptCommand(it) },
+                        ignoreIme = ignoreIme,
+                        onCardHeightChanged = { inputBarHeightPx = it },
+                        onComposerHeightChanged = { composerHeightPx = it },
+                        onComposerTopChanged = { composerTopInRootPx = it },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
 
             // 展开时点主页面任意处收起侧边栏（左或右）：透明无波纹点击层，不压黑主页面；
             // 一旦触发收起（showSidebar/showRightSidebar 置 false）立即撤除，不阻塞连续操作。
@@ -1202,6 +1258,15 @@ private fun MessageContentSlot(
     content(listState, bottomPadding)
 }
 
+/** 独立叶子包装：仅让输入栏自身订阅侧栏 active 状态，避免位移越过 0.5px 时重组整屏。 */
+@Composable
+private fun InputBarSlot(
+    ignoreImeState: androidx.compose.runtime.State<Boolean>,
+    content: @Composable (ignoreIme: Boolean) -> Unit,
+) {
+    content(ignoreImeState.value)
+}
+
 // ---- 简版入口：独立运行，数据状态归这里管，数据源是内存假实现 ----
 // folders / 模式 / 账号 / 输入这些数据状态由这里持有，
 // 每帧拼成 ChatReplicaUiState 快照传给完整入口；
@@ -1378,8 +1443,63 @@ private const val SidebarFlingVelocityPx = 400f
  */
 private const val SidebarToggleStiffness = 450f
 
-/** 手指拖动松手落位的弹簧刚度：保留原有跟手响应，不因点击开合降速而变慢。 */
+/** 手指拖动松手落位的弹簧刚度：保留原有跟手响应。 */
 private const val SidebarFlingStiffness = 700f
+
+/** 单帧弹簧积分步长上限（32ms，约 2 帧），防止首帧或连续短滑卡顿时单帧跳过整段动画。 */
+private const val SidebarMaxFrameStepNanos = 32_000_000L
+
+internal data class SidebarSpringStep(
+    val value: Float,
+    val velocity: Float,
+    val finished: Boolean,
+)
+
+/** 临界阻尼弹簧单步解析积分（纯函数，与 Compose spring(DampingRatioNoBouncy, stiffness) 同公式）。 */
+internal fun stepCriticallyDampedSpring(
+    current: Float,
+    velocity: Float,
+    target: Float,
+    stiffness: Float,
+    dtSec: Float,
+    minPx: Float,
+    maxPx: Float,
+    visibilityThreshold: Float = 0.5f,
+): SidebarSpringStep {
+    if (stiffness <= 0f || dtSec <= 0f) {
+        return SidebarSpringStep(current, velocity, finished = (target - current).absoluteValue <= visibilityThreshold)
+    }
+    val omega = sqrt(stiffness)
+    val d0 = current - target
+    val e = exp(-omega * dtSec)
+    val c1 = d0
+    val c2 = velocity + omega * d0
+    val dNext = (c1 + c2 * dtSec) * e
+    val vNext = (c2 - omega * (c1 + c2 * dtSec)) * e
+    var xNext = target + dNext
+    var outVel = vNext
+    // 仅在抵达或越过目标方向边界时直接收束结束；反向小幅回抖钳在非目标壁内继续推进
+    if (target > current && xNext >= target) {
+        return SidebarSpringStep(target.coerceIn(minPx, maxPx), 0f, finished = true)
+    }
+    if (target < current && xNext <= target) {
+        return SidebarSpringStep(target.coerceIn(minPx, maxPx), 0f, finished = true)
+    }
+    if (xNext < minPx) {
+        xNext = minPx
+        if (outVel < 0f) outVel = 0f
+    } else if (xNext > maxPx) {
+        xNext = maxPx
+        if (outVel > 0f) outVel = 0f
+    }
+    val finished = (target - xNext).absoluteValue <= visibilityThreshold &&
+        outVel.absoluteValue <= visibilityThreshold
+    return SidebarSpringStep(
+        value = if (finished) target.coerceIn(minPx, maxPx) else xNext,
+        velocity = if (finished) 0f else outVel,
+        finished = finished,
+    )
+}
 
 /** 主页面随侧栏位移的展开进度（0..1），同时驱动圆角、缩放、描边与调暗。 */
 internal fun resolveSidebarPageFraction(offsetPx: Float, sidebarWidthPx: Float): Float {
@@ -1470,6 +1590,33 @@ internal fun resolveSidebarFullscreenFraction(
     if (span <= 0f) return 0f
     val signed = if (isRightSide) -offsetPx else offsetPx
     return ((signed - sidebarWidthPx) / span).coerceIn(0f, 1f)
+}
+
+/** 限制松手甩动初速度上限：避免高刷屏快速轻甩瞬间撞上边界而跳过滑动动画。 */
+internal fun resolveSidebarMaxFlingVelocityPx(
+    screenWidthPx: Float,
+    systemMaxFlingVelocityPx: Float,
+): Float {
+    val screenScaledCap = (screenWidthPx * 5.0f).coerceAtLeast(1800f)
+    return if (systemMaxFlingVelocityPx > 0f && systemMaxFlingVelocityPx.isFinite()) {
+        minOf(systemMaxFlingVelocityPx, screenScaledCap)
+    } else {
+        screenScaledCap
+    }
+}
+
+/** 静止态尺寸变化时重对齐侧栏锚点位移（拖动/动画途中不应调用）。 */
+internal fun resolveSidebarRealignOffsetPx(
+    showLeft: Boolean,
+    showRight: Boolean,
+    isFullscreen: Boolean,
+    sidebarWidthPx: Float,
+    rightSidebarWidthPx: Float,
+    screenWidthPx: Float,
+): Float = when {
+    showLeft -> if (isFullscreen) screenWidthPx else sidebarWidthPx
+    showRight -> if (isFullscreen) -screenWidthPx else -rightSidebarWidthPx
+    else -> 0f
 }
 
 /** 展开后二次拖拽进入全屏的触发阈值（px）：越过 82%→100% 行程的 45%（约 90% 屏宽）。 */
@@ -1593,6 +1740,7 @@ internal fun resolveSidebarTargetPx(
  */
 internal fun Modifier.sidebarSwipeGesture(
     key: Any?,
+    maxFlingVelocityPx: Float = Float.MAX_VALUE,
     onSwipeArmed: (direction: Int) -> Unit,
     onSwipeStarted: (direction: Int) -> Unit,
     onSwipeDelta: (Float) -> Unit,
@@ -1644,13 +1792,20 @@ internal fun Modifier.sidebarSwipeGesture(
                 }
             }
         }
-        onSwipeFinished(if (swiping) tracker.calculateVelocity().x else 0f, swiping)
+        val rawVelocityPx = if (swiping) tracker.calculateVelocity().x else 0f
+        val safeVelocityPx = when {
+            !swiping || !rawVelocityPx.isFinite() -> 0f
+            maxFlingVelocityPx.isFinite() && maxFlingVelocityPx > 0f ->
+                rawVelocityPx.coerceIn(-maxFlingVelocityPx, maxFlingVelocityPx)
+            else -> rawVelocityPx
+        }
+        onSwipeFinished(safeVelocityPx, swiping)
     }
 }
 
-/** 独立小组件：只在这里读取侧边栏 active 状态，避免拖动边界变化时重组整屏。 */
+/** 独立小组件：只在这里读取侧边栏 active 状态，避免拖动边界变化时重组整屏或重型侧栏。 */
 @Composable
-private fun SidebarBackHandler(active: () -> Boolean, onBack: () -> Unit) {
+internal fun SidebarBackHandler(active: () -> Boolean, onBack: () -> Unit) {
     val enabled by remember { derivedStateOf { active() } }
     BackHandler(enabled = enabled, onBack = onBack)
 }
@@ -1701,23 +1856,23 @@ private fun Modifier.sidebarDynamicWidth(
 }
 
 /**
- * 侧边栏模糊缓存：按 0.5px 步进量化并缓存 Compose RenderEffect，
- * 避免跟手拖动 / 弹簧动画期间每帧重复创建底层 RenderEffect 对象。
- * Android 12 以下或半径 <= 0.5px 时返回 null（无离屏缓冲开销）。
+ * 侧边栏模糊缓存：按 2px 步进量化并缓存 Compose RenderEffect，
+ * 避免跟手拖动 / 弹簧动画期间每帧重复创建底层 RenderEffect 对象并频繁重算离屏高斯模糊。
+ * Android 12 以下或半径 <= 1.0px 时返回 null（无离屏缓冲开销）。
  */
 private class SidebarBlurCache {
     private var lastStep: Int = 0
     private var lastEffect: androidx.compose.ui.graphics.RenderEffect? = null
 
     fun getOrNull(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S || radiusPx <= 0.5f) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S || radiusPx <= 1.0f) {
             lastStep = 0
             lastEffect = null
             return null
         }
-        val step = (radiusPx * 2f).roundToInt().coerceAtLeast(1)
+        val step = (radiusPx / 2f).roundToInt().coerceAtLeast(1)
         if (step != lastStep || lastEffect == null) {
-            val r = step * 0.5f
+            val r = step * 2f
             lastStep = step
             lastEffect = android.graphics.RenderEffect.createBlurEffect(
                 r,

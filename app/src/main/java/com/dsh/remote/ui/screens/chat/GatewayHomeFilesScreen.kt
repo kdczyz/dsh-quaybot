@@ -121,6 +121,7 @@ import com.dsh.remote.download.DownloadTaskState
 import com.dsh.remote.download.homeFileDownloadKey
 import com.dsh.remote.gateway.BotModeModels
 import com.dsh.remote.ui.screens.LocalSidebarPresence
+import com.dsh.remote.ui.screens.SidebarBackHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -373,8 +374,8 @@ internal fun GatewayHomeFilesPage(
         }
     }
 
-    // 仅当右侧边栏处于可见态时拦截系统返回键：逐级返回上级目录，根目录直接切回侧边栏。
-    BackHandler(enabled = sidebarPresence.rightVisible) {
+    // 仅当右侧边栏处于可见态时拦截系统返回键：逐级返回上级目录，根目录直接切回侧边栏（叶子读取避免滑动初段整页重组）。
+    SidebarBackHandler(active = { sidebarPresence.rightVisible }) {
         navigateUpOrClose()
     }
 

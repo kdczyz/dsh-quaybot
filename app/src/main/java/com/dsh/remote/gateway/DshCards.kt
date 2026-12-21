@@ -31,6 +31,50 @@ object DshCards {
         val completed: Boolean get() = status == "completed"
     }
 
+    /** 长期目标状态（`goal` 投影、`/goal` 指令回执或 `goal` 上下文注入）。 */
+    data class GoalState(
+        val objective: String,
+        val status: String = "active",
+        val progress: String = "",
+        val iteration: Int? = null,
+        val maxIterations: Int? = null,
+    ) {
+        private val normalizedStatus: String get() = status.trim().lowercase()
+        val isActive: Boolean get() = normalizedStatus in setOf("active", "running", "in_progress", "open")
+        val isPaused: Boolean get() = normalizedStatus == "paused"
+        val isCompleted: Boolean get() = normalizedStatus in setOf("completed", "done", "achieved", "finished")
+
+        fun statusLabel(): String = when {
+            isPaused -> "已暂停"
+            isCompleted -> "已完成"
+            normalizedStatus == "cancelled" || normalizedStatus == "canceled" -> "已取消"
+            normalizedStatus == "failed" -> "已失败"
+            else -> "进行中"
+        }
+    }
+
+    /** 计划模式状态（`plan` 投影）。 */
+    data class PlanModeState(
+        val active: Boolean,
+        val status: String = "",
+        val summary: String = "",
+    ) {
+        fun statusLabel(): String = when (status.trim().lowercase()) {
+            "awaiting-review", "pending-review", "pending" -> "待审查"
+            "approved" -> "已批准"
+            "drafting", "planning" -> "规划中"
+            "executing", "active", "in_progress" -> "执行中"
+            else -> "计划中"
+        }
+    }
+
+    /** `/goal` 指令返回文本解析出的状态变更。 */
+    sealed class GoalCommandUpdate {
+        data class Set(val goal: GoalState) : GoalCommandUpdate()
+        data object Cleared : GoalCommandUpdate()
+        data object NoChange : GoalCommandUpdate()
+    }
+
     /**
      * 解析 `todos` 投影（`TodoItem[] | null`）→ 任务清单。
      * 与官方对话页一致：整表快照，last-write-wins。
@@ -42,6 +86,153 @@ object DshCards {
             val content = o.s("content")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             Todo(content, o.s("status") ?: "pending")
         }
+    }
+
+    /**
+     * 解析 `goal` 投影：兼容 `{ objective, status, progress, iteration, maxIterations }`
+     * 及嵌套 `{ active: { ... } }` / `{ current: { ... } }` 形态。
+     */
+    fun parseGoal(raw: kotlinx.serialization.json.JsonElement?): GoalState? {
+        val root = raw as? JsonObject ?: return null
+        val o = (root["active"] as? JsonObject)
+            ?: (root["current"] as? JsonObject)
+            ?: (root["goal"] as? JsonObject)
+            ?: root
+        val statusRaw = (o.s("status") ?: o.s("state") ?: root.s("status") ?: "active").trim()
+        val norm = statusRaw.lowercase()
+        if (norm in setOf("none", "cleared", "idle", "off", "inactive", "deleted")) return null
+        val objective = (o.s("objective")
+            ?: o.s("text")
+            ?: o.s("title")
+            ?: o.s("goal")
+            ?: o.s("description")
+            ?: o.s("summary"))
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val progress = (o.s("progress") ?: o.s("note") ?: o.s("checkpoint") ?: "").trim()
+        val iteration = o.intField("iteration", "round", "rounds", "step", "currentIteration")
+        val maxIterations = o.intField("maxIterations", "maxRounds", "maxSteps", "limit")
+        return GoalState(
+            objective = objective,
+            status = statusRaw.ifBlank { "active" },
+            progress = progress,
+            iteration = iteration,
+            maxIterations = maxIterations,
+        )
+    }
+
+    /** 解析 `plan` 投影（仅在计划模式实际处于激活态时返回非空）。 */
+    fun parsePlanMode(raw: kotlinx.serialization.json.JsonElement?): PlanModeState? {
+        val o = raw as? JsonObject ?: return null
+        val statusRaw = (o.s("status") ?: o.s("state") ?: o.s("mode") ?: "").trim()
+        val norm = statusRaw.lowercase()
+        val enabledFlag = (o["active"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+            ?: (o["enabled"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+        val active = when {
+            enabledFlag == false -> false
+            norm in setOf("off", "idle", "inactive", "none", "disabled", "cancelled", "canceled", "closed") -> false
+            enabledFlag == true -> true
+            norm in setOf("active", "on", "planning", "drafting", "awaiting-review", "pending-review", "pending", "approved", "executing", "in_progress") -> true
+            else -> false
+        }
+        if (!active) return null
+        val summary = (o.s("summary") ?: o.s("title") ?: o.s("description") ?: o.s("objective") ?: "").trim()
+        return PlanModeState(
+            active = true,
+            status = statusRaw,
+            summary = summary,
+        )
+    }
+
+    /**
+     * 解析 `/goal` 指令回执（例如 `Goal created\nStatus: active\nObjective: "..."`）
+     * 以及命令参数，用于在服务端未下发 `values.goal` 投影时即时同步目标胶囊。
+     */
+    fun parseGoalFromCommandResult(
+        commandLine: String,
+        resultText: String,
+        previous: GoalState? = null,
+    ): GoalCommandUpdate {
+        val trimmedLine = commandLine.trim()
+        val parts = trimmedLine.split(Regex("\\s+"), limit = 3)
+        val cmd = parts.getOrNull(0)?.lowercase().orEmpty()
+        if (cmd != "/goal" && cmd != "/目标") return GoalCommandUpdate.NoChange
+
+        val text = resultText.trim()
+        val lower = text.lowercase()
+        val sub = parts.getOrNull(1)?.lowercase().orEmpty()
+
+        if (sub == "clear" || sub == "off" || sub == "reset" || sub == "cancel" ||
+            lower.contains("goal cleared") || lower.contains("no active goal") ||
+            lower.contains("goal removed") || lower.contains("goal deleted")
+        ) {
+            return GoalCommandUpdate.Cleared
+        }
+
+        val parsedObj = extractGoalObjectiveFromText(text)
+        val statusMatch = Regex("""(?im)^status\s*:\s*([a-z_\-\s]+?)\s*$""").find(text)
+        val progressMatch = Regex("""(?im)^progress\s*:\s*(.+)$""").find(text)
+        val inferredStatus = when {
+            statusMatch != null -> statusMatch.groupValues[1].trim().lowercase().substringBefore(' ')
+            sub == "pause" || lower.contains("goal paused") -> "paused"
+            sub == "resume" || lower.contains("goal resumed") -> "active"
+            lower.contains("goal completed") || lower.contains("goal achieved") -> "completed"
+            lower.contains("goal created") || lower.contains("goal updated") -> previous?.status ?: "active"
+            else -> null
+        }
+
+        val argObjective = when (sub) {
+            "", "status", "show", "get", "pause", "resume", "clear", "off", "reset", "cancel" -> null
+            "edit", "update" -> trimmedLine.removePrefix(parts[0]).trim()
+                .removePrefix(parts[1]).trim()
+                .removeSurrounding("\"")
+                .takeIf { it.isNotBlank() }
+            else -> trimmedLine.removePrefix(parts[0]).trim()
+                .removeSurrounding("\"")
+                .takeIf { it.isNotBlank() }
+        }
+
+        val objective = parsedObj ?: argObjective ?: previous?.objective ?: return GoalCommandUpdate.NoChange
+        val status = inferredStatus ?: previous?.status ?: "active"
+        val progress = progressMatch?.groupValues?.getOrNull(1)?.trim() ?: previous?.progress.orEmpty()
+        if (status in setOf("none", "cleared", "idle", "off", "inactive", "deleted")) {
+            return GoalCommandUpdate.Cleared
+        }
+        return GoalCommandUpdate.Set(
+            GoalState(
+                objective = objective,
+                status = status,
+                progress = progress,
+                iteration = previous?.iteration,
+                maxIterations = previous?.maxIterations,
+            )
+        )
+    }
+
+    /** 从 `contextKind == "goal"` 的上下文注入文本（如 `Objective: "..."`）中恢复目标。 */
+    fun parseGoalFromContextText(text: String): GoalState? {
+        val objective = extractGoalObjectiveFromText(text) ?: return null
+        val statusMatch = Regex("""(?im)^status\s*:\s*([a-z_\-]+)""").find(text)
+        val status = statusMatch?.groupValues?.getOrNull(1)?.trim()?.lowercase() ?: "active"
+        if (status in setOf("none", "cleared", "idle", "off", "inactive", "deleted")) return null
+        return GoalState(objective = objective, status = status)
+    }
+
+    private fun extractGoalObjectiveFromText(text: String): String? {
+        val quoted = Regex("""(?im)objective\s*:\s*"([^"\n]+)"""").find(text)
+            ?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+        if (quoted != null) return quoted
+        return Regex("""(?im)^objective\s*:\s*(.+)$""").find(text)
+            ?.groupValues?.getOrNull(1)?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotBlank() }
+    }
+
+    private fun JsonObject.intField(vararg keys: String): Int? {
+        for (k in keys) {
+            val v = (get(k) as? JsonPrimitive)?.content?.toIntOrNull()
+            if (v != null) return v
+        }
+        return null
     }
 
     /** 一个可选项。 */

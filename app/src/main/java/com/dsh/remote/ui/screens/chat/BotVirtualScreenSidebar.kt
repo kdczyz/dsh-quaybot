@@ -154,7 +154,9 @@ import com.dsh.remote.gateway.TerminalWsCallbacks
 import androidx.compose.runtime.snapshotFlow
 import com.dsh.remote.ui.screens.LocalSidebarMoving
 import com.dsh.remote.ui.screens.LocalSidebarPresence
+import com.dsh.remote.ui.screens.SidebarBackHandler
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -529,6 +531,11 @@ internal fun BotVirtualScreenSidebar(
             return@collectLatest
         }
         val targetBot = bot ?: return@collectLatest
+        val floatingVisibleNow = BotScreenPipController.activeBotId == targetBot.id
+        val fullscreenNeedsStreamNow = fullscreenOpen && !isNativeAndroidBrowser
+        if (sidebarMotion.moving && !floatingVisibleNow && !fullscreenNeedsStreamNow) {
+            snapshotFlow { sidebarMotion.moving }.first { !it }
+        }
         // 只有「明确拿到状态且说 STOPPED」才停止取帧。状态请求失败（screen == null）时不能停，
         // 否则会永久停在「正在获取画面…」——此前就是因为 healthy 字段根本不存在而踩了这个坑。
         if (!isRunning && screen != null && screenState == "STOPPED") {
@@ -741,7 +748,7 @@ internal fun BotVirtualScreenSidebar(
         }
     }
 
-    BackHandler(enabled = terminalOpen && sidebarPresence.rightVisible) {
+    SidebarBackHandler(active = { terminalOpen && sidebarPresence.rightVisible }) {
         terminalOpen = false
     }
 

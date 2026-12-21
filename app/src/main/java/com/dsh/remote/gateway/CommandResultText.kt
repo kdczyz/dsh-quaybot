@@ -21,7 +21,59 @@ object CommandResultText {
             "摘要没有比被压缩的内容更短，DSH 拒绝应用（说明剩余历史已经很小，无需再压缩）",
         "does not accept attachments" to
             "该指令不接受附件，请先移除附件再发送",
+        "no active goal" to
+            "当前没有进行中的目标，请输入 /goal <目标内容> 创建目标",
+        "active goal already exists" to
+            "当前已有进行中的目标，可使用 /goal edit <新内容> 修改或 /goal clear 清除",
+        "goal already exists" to
+            "当前已有目标，可使用 /goal edit <新内容> 修改或 /goal clear 清除",
+        "goal is already paused" to
+            "当前目标已处于暂停状态",
+        "goal is not paused" to
+            "当前目标未暂停，无需恢复",
+        "missing objective" to
+            "请输入目标内容，例如：/goal 完成接口联调并补齐测试",
+        "usage: /goal" to
+            "用法：/goal <目标内容>｜clear｜edit <新内容>｜pause｜resume",
+        "goal plugin is not enabled" to
+            "当前服务端未启用目标模式插件（tool-goal），请在网关设置中开启后重试",
+        "goal service unavailable" to
+            "当前服务端目标模式服务不可用，请检查 tool-goal 插件状态",
     )
+
+    /**
+     * 指令成功执行后的简洁中文提示：
+     * - 特别是 `/goal` 会返回多行英文（如 `Goal created\nStatus: active...`），
+     *   直接塞进系统 Toast 会显得像报错且遮挡输入栏上方胶囊，这里转为简短中文。
+     */
+    fun humanizeSuccess(commandLine: String, raw: String?): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return "指令已执行"
+        val lower = text.lowercase()
+        val cmd = commandLine.trim().split(Regex("\\s+"), limit = 2).firstOrNull()?.lowercase().orEmpty()
+        if (cmd == "/goal" || cmd == "/目标") {
+            return when {
+                lower.contains("goal created") -> "已开启目标模式"
+                lower.contains("goal updated") -> "目标已更新"
+                lower.contains("goal paused") -> "目标已暂停"
+                lower.contains("goal resumed") -> "目标已恢复"
+                lower.contains("goal cleared") || lower.contains("goal removed") || lower.contains("goal deleted") -> "目标已清除"
+                lower.contains("no active goal") -> "当前没有进行中的目标"
+                lower.contains("status: active") -> "目标进行中"
+                lower.contains("status: paused") -> "目标已暂停"
+                lower.contains("status: completed") -> "目标已完成"
+                else -> text.lineSequence().firstOrNull()?.trim().orEmpty().ifBlank { "目标已更新" }
+            }
+        }
+        if (cmd == "/plan" || cmd == "/计划") {
+            return when {
+                lower.contains("plan mode off") || lower.contains("exited plan mode") || lower.contains("disabled") -> "已退出计划模式"
+                lower.contains("plan mode on") || lower.contains("entered plan mode") || lower.contains("enabled") -> "已进入计划模式"
+                else -> text
+            }
+        }
+        return text
+    }
 
     /**
      * 把服务端返回的指令错误文案转成面向用户的一句话。

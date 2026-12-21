@@ -201,4 +201,123 @@ class E2eReconnectRecoveryTest {
         assertEquals(sid, session.current()?.sid)
         assertTrue("second bind must carry the renewed ticket", bindBodies[1].contains(renewedTicket))
     }
+
+    @Test
+    fun handshakeWithoutAccountAuthModeDoesNotAttemptBind() {
+        val serverKp = E2eCrypto.generateEcKeyPair()
+        val spk = E2eCrypto.spkiB64u(serverKp)
+        val nonce = E2eCrypto.b64u(ByteArray(16) { (it + 9).toByte() })
+        val tunnelId = "acct/remote1"
+        // 宿主机没有 accountTicketSecret 时，握手 authModes 不含 account
+        val hsBody = """{"v":1,"protoMax":3,"kid":"kid-1","spk":"$spk","nonce":"$nonce","tunnelId":"$tunnelId","e2eStrict":true,"authModes":["credential","psk","password"]}"""
+        val bindCount = AtomicInteger(0)
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                when (req.url.encodedPath) {
+                    "/__dsh/handshake" -> jsonResp(req, 200, hsBody)
+                    "/__dsh/bind" -> {
+                        bindCount.incrementAndGet()
+                        jsonResp(req, 401, """{"error":"invalid_account_ticket"}""")
+                    }
+                    else -> jsonResp(req, 404, """{"error":"not_found"}""")
+                }
+            }
+            .build()
+
+        val session = E2eSession(
+            rawBaseUrl = "https://quaybot.cc.cd",
+            credential = E2eSession.E2eCredential.Account(makeTicket(System.currentTimeMillis() + 600_000L, tunnelId)),
+        )
+        val res = session.ensureBound(mockClient)
+        assertTrue("missing account authMode should not try bind: $res", res is E2eSession.BindResult.Unsupported)
+        assertEquals(0, bindCount.get())
+        assertTrue((res as E2eSession.BindResult.Unsupported).reason.contains("未启用账号免密"))
+    }
+
+    @Test
+    fun freshTicketRejectedAgainReturnsFailedInsteadOfRollingToLogin() {
+        val serverKp = E2eCrypto.generateEcKeyPair()
+        val spk = E2eCrypto.spkiB64u(serverKp)
+        val nonce = E2eCrypto.b64u(ByteArray(16) { (it + 11).toByte() })
+        val tunnelId = "acct/remote1"
+        val hsBody = """{"v":1,"protoMax":3,"kid":"kid-1","spk":"$spk","nonce":"$nonce","tunnelId":"$tunnelId","e2eStrict":true,"authModes":["credential","psk","password","account"]}"""
+        val bindCount = AtomicInteger(0)
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                when (req.url.encodedPath) {
+                    "/__dsh/handshake" -> jsonResp(req, 200, hsBody)
+                    "/__dsh/bind" -> {
+                        bindCount.incrementAndGet()
+                        // 宿主机验票密钥不匹配：新签发的票据仍会被拒
+                        jsonResp(req, 401, """{"error":"invalid_account_ticket"}""")
+                    }
+                    else -> jsonResp(req, 404, """{"error":"not_found"}""")
+                }
+            }
+            .build()
+
+        val refreshCalls = AtomicInteger(0)
+        val now = System.currentTimeMillis()
+        val session = E2eSession(
+            rawBaseUrl = "https://quaybot.cc.cd",
+            credential = E2eSession.E2eCredential.Account(makeTicket(now + 600_000L, tunnelId)),
+            credentialRefresher = {
+                refreshCalls.incrementAndGet()
+                E2eSession.E2eCredential.Account(makeTicket(now + 900_000L, tunnelId))
+            },
+        )
+
+        val res = session.ensureBound(mockClient)
+        assertTrue("repeated ticket rejection must be Failed, not AuthRejected: $res", res is E2eSession.BindResult.Failed)
+        assertEquals(2, bindCount.get())
+        assertEquals(1, refreshCalls.get())
+        val reason = (res as E2eSession.BindResult.Failed).reason
+        assertTrue(reason.contains("invalid_account_ticket"))
+        assertFalse("host ticket config error must not ask user to re-login", reason.contains("重新登录"))
+    }
+
+    @Test
+    fun challengeExpiredRetriesHandshakeThenReturnsFailedNotAuthRejected() {
+        val serverKp = E2eCrypto.generateEcKeyPair()
+        val spk = E2eCrypto.spkiB64u(serverKp)
+        val nonce = E2eCrypto.b64u(ByteArray(16) { (it + 13).toByte() })
+        val tunnelId = "acct/remote1"
+        val hsBody = """{"v":1,"protoMax":3,"kid":"kid-1","spk":"$spk","nonce":"$nonce","tunnelId":"$tunnelId","e2eStrict":true,"authModes":["credential","psk","password","account"]}"""
+        val handshakeCount = AtomicInteger(0)
+        val bindCount = AtomicInteger(0)
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                when (req.url.encodedPath) {
+                    "/__dsh/handshake" -> {
+                        handshakeCount.incrementAndGet()
+                        jsonResp(req, 200, hsBody)
+                    }
+                    "/__dsh/bind" -> {
+                        bindCount.incrementAndGet()
+                        jsonResp(req, 401, """{"error":"challenge_expired"}""")
+                    }
+                    else -> jsonResp(req, 404, """{"error":"not_found"}""")
+                }
+            }
+            .build()
+
+        val refreshCalls = AtomicInteger(0)
+        val session = E2eSession(
+            rawBaseUrl = "https://quaybot.cc.cd",
+            credential = E2eSession.E2eCredential.Account(makeTicket(System.currentTimeMillis() + 600_000L, tunnelId)),
+            credentialRefresher = {
+                refreshCalls.incrementAndGet()
+                E2eSession.E2eCredential.Account(makeTicket(System.currentTimeMillis() + 900_000L, tunnelId))
+            },
+        )
+
+        val res = session.ensureBound(mockClient)
+        assertTrue("challenge expiry must be Failed, not AuthRejected: $res", res is E2eSession.BindResult.Failed)
+        assertEquals(2, handshakeCount.get())
+        assertEquals(2, bindCount.get())
+        assertEquals(0, refreshCalls.get())
+    }
 }

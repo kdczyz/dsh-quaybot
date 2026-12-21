@@ -223,6 +223,8 @@ data class ChatReplicaUiState(
     val hostDirectoryLoading: Boolean = false,
     val hostDirectoryError: String? = null,
     val todos: List<com.dsh.remote.gateway.DshCards.Todo> = emptyList(),
+    val goal: com.dsh.remote.gateway.DshCards.GoalState? = null,
+    val planMode: com.dsh.remote.gateway.DshCards.PlanModeState? = null,
     val runningCommands: List<com.dsh.remote.gateway.LiveSession.RunningCommandItem> = emptyList(),
     // Bot 形象动作信号：全部由 agent 回复轨迹（running / approvals / todos / commands / 队列）投影而来
     val botAvatarSignals: BotAvatarSignals = BotAvatarSignals(),

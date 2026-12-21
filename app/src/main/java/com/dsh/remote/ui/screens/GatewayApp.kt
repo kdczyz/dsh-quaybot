@@ -384,6 +384,8 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
         // 官方交互卡片（提问 / 计划审查 / 审批 / 行动卡）：比一对接 DSH 的 session/projections
         val cards by live.cardsFlow.collectAsState()
         val todos by live.todosFlow.collectAsState()
+        val goal by live.goalFlow.collectAsState()
+        val planMode by live.planModeFlow.collectAsState()
         val runningCommands by live.runningCommandsFlow.collectAsState()
         val queuedItems by live.queueFlow.collectAsState()
         val approvals by live.approvalsFlow.collectAsState()
@@ -1076,6 +1078,8 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             hostDirectoryLoading = vm.hostDirectoryLoading,
             hostDirectoryError = vm.hostDirectoryError,
             todos = todos,
+            goal = goal,
+            planMode = planMode,
             runningCommands = runningCommands,
             botAvatarSignals = botAvatarSignals,
             botModeState = botModeState,
@@ -1183,7 +1187,9 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
                     if (!sidebarPresence.rightVisible) {
                         androidx.compose.runtime.snapshotFlow { sidebarPresence.rightVisible }.first { it }
                     }
-                    if (sidebarMotion.moving && traceEvents.isNotEmpty()) return@LaunchedEffect
+                    if (sidebarMotion.moving) {
+                        androidx.compose.runtime.snapshotFlow { sidebarMotion.moving }.first { !it }
+                    }
                     val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                         live.rawEventsSnapshot() to live.itemsFlow.value
                     }

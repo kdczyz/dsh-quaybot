@@ -1,9 +1,12 @@
 package com.dsh.remote.net
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -279,6 +282,10 @@ class E2eSession(
         val tunnelId = challenge["tunnelId"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
         val strict = challenge["e2eStrict"]?.jsonPrimitive?.booleanOrNull ?: false
         val fingerprint = challenge["fingerprint"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+        // 新版宿主机在握手响应里声明支持的认证模式；缺省视为老版本宿主机，不据此拦截。
+        val authModes: List<String>? = (challenge["authModes"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.takeIf { it.isNotEmpty() }
         identityPinVerifier?.invoke(tunnelId, fingerprint, spk, kid)?.let { pinError ->
             return BindResult.AuthRejected(pinError)
         }
@@ -318,6 +325,11 @@ class E2eSession(
                 // 账号票据绑定：必须用 v2（绑定 hostId），bindKey = SHA256(ticket ASCII)
                 if (!useV2) {
                     return BindResult.Unsupported("gateway does not support v2 account binding")
+                }
+                // 宿主机未配置 accountTicketSecret 时不会声明 account 模式。
+                // 此时继续 bind 只会收到 401 invalid_account_ticket，并被误报成账号登录过期。
+                if (authModes != null && "account" !in authModes) {
+                    return BindResult.Unsupported("宿主机未启用账号免密绑定，请在宿主机更新插件并重新绑定账号")
                 }
                 authMode = "account"
                 secretKey = E2eCrypto.sha256(cred.ticket.toByteArray(Charsets.US_ASCII))
@@ -370,22 +382,31 @@ class E2eSession(
                     val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
                     val errCode = obj?.get("error")?.jsonPrimitive?.content
                     val hint = obj?.get("hint")?.jsonPrimitive?.content
-                    // 账号免密 ticket 已过期：现场通过 credentialRefresher 换取新票据并透明重试一次
-                    if (allowCredentialRefresh &&
-                        cred is E2eCredential.Account &&
-                        (errCode == "invalid_account_ticket" || errCode == "challenge_expired")
-                    ) {
-                        val refreshed = runCatching { credentialRefresher?.invoke() }.getOrNull()
-                        if (refreshed != null) {
-                            credential = refreshed
+                    // 握手挑战是一次性的：抖动导致响应丢失/重试时重新握手即可，与账号认证无关。
+                    if (errCode == "challenge_expired") {
+                        if (allowCredentialRefresh) {
                             return handshakeAndBindLocked(client, allowCredentialRefresh = false)
                         }
+                        return BindResult.Failed("握手挑战已过期，请稍后重试")
+                    }
+                    if (cred is E2eCredential.Account && errCode == "invalid_account_ticket") {
+                        // 先透明换一次新票；若新票仍被宿主机拒绝，说明是宿主机验票配置不匹配，
+                        // 不是手机账号会话过期，不能返回 AuthRejected 触发“重新登录”弹窗。
+                        if (allowCredentialRefresh) {
+                            val refreshed = runCatching { credentialRefresher?.invoke() }.getOrNull()
+                            if (refreshed != null) {
+                                credential = refreshed
+                                return handshakeAndBindLocked(client, allowCredentialRefresh = false)
+                            }
+                        }
+                        return BindResult.Failed(
+                            "宿主机拒绝了账号票据（invalid_account_ticket），请确认宿主机已重新绑定账号并配置验票密钥",
+                        )
                     }
                     val msg = when {
                         !hint.isNullOrBlank() -> hint
                         errCode == "bad_connect_password" -> "连接密码错误"
-                        errCode == "invalid_account_ticket" -> "账号票据无效或已过期，请重新登录账号"
-                        errCode == "challenge_expired" -> "握手挑战已过期"
+                        errCode == "invalid_account_ticket" -> "账号票据无效或已过期"
                         else -> "端到端加密密钥被拒绝（可能已轮换）"
                     }
                     return BindResult.AuthRejected(msg)

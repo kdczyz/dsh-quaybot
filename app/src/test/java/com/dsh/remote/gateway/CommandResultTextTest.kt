@@ -52,4 +52,36 @@ class CommandResultTextTest {
         assertEquals("指令已送达，但服务端未给出结论", CommandResultText.humanize(null))
         assertEquals("指令已送达，但服务端未给出结论", CommandResultText.humanize("  "))
     }
+
+    @Test
+    fun `goal errors are translated into actionable chinese`() {
+        assertTrue(CommandResultText.humanize("No active goal found").contains("没有进行中的目标"))
+        assertTrue(CommandResultText.humanize("Usage: /goal <objective>").contains("/goal"))
+        assertTrue(CommandResultText.humanize("Goal plugin is not enabled").contains("tool-goal"))
+        assertTrue(CommandResultText.humanize("Missing objective").contains("请输入目标内容"))
+    }
+
+    @Test
+    fun `goal and plan success results become concise chinese notices`() {
+        assertEquals(
+            "已开启目标模式",
+            CommandResultText.humanizeSuccess("/goal 测试", "Goal created\nStatus: active\nObjective: \"测试\""),
+        )
+        assertEquals(
+            "目标已暂停",
+            CommandResultText.humanizeSuccess("/goal pause", "Goal paused\nStatus: paused"),
+        )
+        assertEquals(
+            "目标已恢复",
+            CommandResultText.humanizeSuccess("/goal resume", "Goal resumed\nStatus: active"),
+        )
+        assertEquals(
+            "目标已清除",
+            CommandResultText.humanizeSuccess("/goal clear", "Goal cleared"),
+        )
+        assertEquals(
+            "已退出计划模式",
+            CommandResultText.humanizeSuccess("/plan off", "Plan mode off"),
+        )
+    }
 }

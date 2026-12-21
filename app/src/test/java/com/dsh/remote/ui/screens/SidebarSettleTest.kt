@@ -1,6 +1,8 @@
 package com.dsh.remote.ui.screens
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 侧边栏松手落位判定：双条件（速度 400px/s / 50% 位置阈值）+ 两次滑动规则。 */
@@ -181,5 +183,132 @@ class SidebarSettleTest {
         assertEquals(1f, resolveSidebarPageFraction(width + 200f, width), 0f)
         assertEquals(1f, resolveSidebarPageFraction(-width - 200f, width), 0f)
         assertEquals(0f, resolveSidebarPageFraction(500f, 0f), 0f)
+    }
+
+    @Test
+    fun max_fling_velocity_is_capped_by_screen_width_and_system_limit() {
+        // 高刷屏系统上限 24000px/s，按 1080px * 5 收敛到 5400px/s
+        assertEquals(5400f, resolveSidebarMaxFlingVelocityPx(1080f, 24000f), 0f)
+        // 若系统上限更低，则遵守系统上限
+        assertEquals(3200f, resolveSidebarMaxFlingVelocityPx(1080f, 3200f), 0f)
+        // 极窄屏至少保留 1800px/s，确保轻甩仍可响应
+        assertEquals(1800f, resolveSidebarMaxFlingVelocityPx(300f, 24000f), 0f)
+        // 系统上限非法时退回屏幕比例上限
+        assertEquals(5400f, resolveSidebarMaxFlingVelocityPx(1080f, 0f), 0f)
+        assertEquals(5400f, resolveSidebarMaxFlingVelocityPx(1080f, Float.NaN), 0f)
+    }
+
+    @Test
+    fun realign_offset_matches_settled_anchor_and_fullscreen_state() {
+        assertEquals(
+            0f,
+            resolveSidebarRealignOffsetPx(
+                showLeft = false,
+                showRight = false,
+                isFullscreen = false,
+                sidebarWidthPx = width,
+                rightSidebarWidthPx = width,
+                screenWidthPx = screenWidth,
+            ),
+            0f,
+        )
+        assertEquals(
+            width,
+            resolveSidebarRealignOffsetPx(
+                showLeft = true,
+                showRight = false,
+                isFullscreen = false,
+                sidebarWidthPx = width,
+                rightSidebarWidthPx = width,
+                screenWidthPx = screenWidth,
+            ),
+            0f,
+        )
+        assertEquals(
+            screenWidth,
+            resolveSidebarRealignOffsetPx(
+                showLeft = true,
+                showRight = false,
+                isFullscreen = true,
+                sidebarWidthPx = width,
+                rightSidebarWidthPx = width,
+                screenWidthPx = screenWidth,
+            ),
+            0f,
+        )
+        assertEquals(
+            -width,
+            resolveSidebarRealignOffsetPx(
+                showLeft = false,
+                showRight = true,
+                isFullscreen = false,
+                sidebarWidthPx = width,
+                rightSidebarWidthPx = width,
+                screenWidthPx = screenWidth,
+            ),
+            0f,
+        )
+        assertEquals(
+            -screenWidth,
+            resolveSidebarRealignOffsetPx(
+                showLeft = false,
+                showRight = true,
+                isFullscreen = true,
+                sidebarWidthPx = width,
+                rightSidebarWidthPx = width,
+                screenWidthPx = screenWidth,
+            ),
+            0f,
+        )
+    }
+
+    @Test
+    fun spring_step_clamped_dt_prevents_single_frame_teleport_and_settles_smoothly() {
+        // 即使首帧被卡顿 250ms，按 32ms 步长积分后仍处于平滑展开途中，不会直接跳到终点
+        val afterStall = stepCriticallyDampedSpring(
+            current = 30f,
+            velocity = 3000f,
+            target = 885.6f,
+            stiffness = 700f,
+            dtSec = 0.032f,
+            minPx = 30f,
+            maxPx = 885.6f,
+        )
+        assertFalse(afterStall.finished)
+        assertTrue("首帧推进应明显小于终点", afterStall.value in 100f..400f)
+
+        // 连续 60Hz 帧推进最终收敛到目标值
+        var state = afterStall
+        repeat(60) {
+            if (!state.finished) {
+                state = stepCriticallyDampedSpring(
+                    current = state.value,
+                    velocity = state.velocity,
+                    target = 885.6f,
+                    stiffness = 700f,
+                    dtSec = 1f / 60f,
+                    minPx = 30f,
+                    maxPx = 885.6f,
+                )
+            }
+        }
+        assertTrue(state.finished)
+        assertEquals(885.6f, state.value, 0.01f)
+    }
+
+    @Test
+    fun spring_step_does_not_terminate_on_non_target_bound() {
+        // 目标是正向 885.6f，但初始有小幅反向速度 -300px/s：应钳在 minPx 并继续向目标推进，不能提前结束
+        val step = stepCriticallyDampedSpring(
+            current = 30f,
+            velocity = -300f,
+            target = 885.6f,
+            stiffness = 700f,
+            dtSec = 0.016f,
+            minPx = 30f,
+            maxPx = 885.6f,
+        )
+        assertFalse(step.finished)
+        assertTrue(step.value >= 30f)
     }
 }

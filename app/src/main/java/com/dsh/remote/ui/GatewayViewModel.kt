@@ -206,7 +206,10 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         val previousCookie = quayAccountSession.sessionCookie
         val next = quayAccountStore.load()
         quayAccountSession = next
-        if (next.sessionCookie != previousCookie) remoteGatewayOnline = emptyMap()
+        if (next.sessionCookie != previousCookie) {
+            if (next.isLoggedIn) lastReloginPromptAtMs = 0L
+            remoteGatewayOnline = emptyMap()
+        }
         refreshRemoteGatewayStatus()
     }
 
@@ -554,17 +557,36 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
      * 为关联了 QuayRemote 账号的网关条目现场换取新的一次性免密票据（auth=account）。
      * 用于首次连接、断线自动重连（refreshLink）以及 HTTP 401 透明换绑（E2eSession.credentialRefresher）。
      */
-    private suspend fun renewAccountTicket(entry: GatewayEntry): String {
+    private sealed interface AccountTicketRenewal {
+        data class Ok(val ticket: String) : AccountTicketRenewal
+        /** 只有服务端明确判定账号会话失效时才允许拉起重新登录。 */
+        data class SessionExpired(val message: String) : AccountTicketRenewal
+        /** 网络、5xx、网关限流等瞬时/宿主机侧错误：保留展示，不触发重新登录。 */
+        data class Failed(val message: String) : AccountTicketRenewal
+    }
+
+    private suspend fun renewAccountTicket(entry: GatewayEntry): AccountTicketRenewal {
         val latest = registry.find(entry.id) ?: entry
-        val isAccountEntry = latest.accountHostId.isNotBlank()
-        if (!isAccountEntry) return ""
-        return runCatching {
+        return try {
             val session = com.dsh.remote.quayremote.QuayRemoteAccountStore(getApplication()).load()
-            if (!session.isLoggedIn || session.sessionCookie.isBlank()) return@runCatching ""
+            if (!session.isLoggedIn || session.sessionCookie.isBlank()) {
+                return AccountTicketRenewal.SessionExpired("账号登录已过期，请重新登录以恢复连接")
+            }
             val client = com.dsh.remote.quayremote.QuayRemoteClient(session.baseUrl)
             var hostId = latest.accountHostId
             if (hostId.isBlank()) {
                 val hostsRes = client.fetchHosts(session.sessionCookie)
+                if (!hostsRes.ok) {
+                    val error = hostsRes.error.orEmpty()
+                    return if (error.contains("account_session_required", ignoreCase = true) ||
+                        error.contains("登录会话已过期", ignoreCase = true) ||
+                        error.contains("请先登录账号", ignoreCase = true)
+                    ) {
+                        AccountTicketRenewal.SessionExpired("账号登录已过期，请重新登录以恢复连接")
+                    } else {
+                        AccountTicketRenewal.Failed(error.ifBlank { "读取账号设备失败，请稍后重试" })
+                    }
+                }
                 hostId = hostsRes.hosts.firstOrNull { h ->
                     h.entryUrl.equals(latest.url, ignoreCase = true) ||
                         h.publicUrl.equals(latest.url, ignoreCase = true) ||
@@ -577,7 +599,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (hostId.isBlank()) {
                 android.util.Log.w("DshVM", "account ticket renew: no hostId matched for ${latest.url}")
-                return@runCatching ""
+                return AccountTicketRenewal.Failed("未找到对应的账号设备，请重新选择设备")
             }
             val res = client.fetchTicket(session.sessionCookie, hostId)
             if (res.ok) {
@@ -586,33 +608,55 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                         upsert(latest.copy(accountHostId = hostId))
                     }
                 }
-                res.ticket
-            } else {
-                val err = res.error ?: ""
-                val serverCode = res.code
-                // 会话失效、票据无效都要求重新登录。服务端错误码是英文的，
-                // 不能只靠中文"登录/会话"关键词，否则 invalid_account_ticket /
-                // account_session_required 这类码识别不到，就一直卡在"凭证过期"。
-                val sig = "$err $serverCode"
-                val needRelogin = sig.contains("登录", true) || sig.contains("会话", true) ||
-                    sig.contains("session", true) || sig.contains("401") ||
-                    sig.contains("account_session", true) ||
-                    sig.contains("invalid_ticket", true) ||
-                    sig.contains("invalid_account_ticket", true) ||
-                    sig.contains("ticket_expired", true) ||
-                    sig.contains("ticket", true) ||
-                    sig.contains("unauthorized", true)
-                if (needRelogin) {
-                    android.util.Log.w("DshVM", "account ticket renew need relogin: $err")
-                    withContext(Dispatchers.Main) {
-                        promptQuayRelogin("账号登录已过期，请重新登录以恢复连接")
-                    }
-                } else {
-                    android.util.Log.w("DshVM", "account ticket renew failed: $err")
-                }
-                ""
+                return AccountTicketRenewal.Ok(res.ticket)
             }
-        }.getOrDefault("")
+            val summary = "http=${res.httpStatus} code=${res.code} err=${res.error.orEmpty()}"
+            if (com.dsh.remote.quayremote.QuayRemoteModels.isAccountSessionExpired(res)) {
+                android.util.Log.w("DshVM", "account session expired while renewing ticket: $summary")
+                AccountTicketRenewal.SessionExpired("账号登录已过期，请重新登录以恢复连接")
+            } else {
+                // 网络超时、5xx、限流、403 权限/风控、票据签发失败都不是账号过期。
+                android.util.Log.w("DshVM", "account ticket renew failed transiently: $summary")
+                AccountTicketRenewal.Failed(res.error?.takeIf { it.isNotBlank() } ?: "获取账号票据失败，请稍后重试")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("DshVM", "account ticket renew exception: ${e.message}")
+            AccountTicketRenewal.Failed("获取账号票据失败：${e.message ?: "网络异常"}")
+        }
+    }
+
+    /** E2eSession 在临期或 401 时同步换票：仅真正会话失效才提示重新登录。 */
+    private fun renewAccountCredential(entry: GatewayEntry): E2eSession.E2eCredential? {
+        val outcome = try {
+            kotlinx.coroutines.runBlocking { renewAccountTicket(entry) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("DshVM", "account credential refresh exception: ${e.message}")
+            return null
+        }
+        return when (outcome) {
+            is AccountTicketRenewal.Ok -> E2eSession.E2eCredential.Account(outcome.ticket)
+            is AccountTicketRenewal.SessionExpired -> {
+                notifyAccountSessionExpired(outcome.message)
+                null
+            }
+            is AccountTicketRenewal.Failed -> {
+                android.util.Log.w("DshVM", "account credential refresh failed: ${outcome.message}")
+                null
+            }
+        }
+    }
+
+    /** 账号会话确实失效：清掉过期本地会话（弹窗直接显示登录表单）并节流提示一次。 */
+    private fun notifyAccountSessionExpired(message: String) {
+        promptQuayRelogin(message)
+        viewModelScope.launch(Dispatchers.Main) {
+            quayAccountStore.clear()
+            refreshQuayAccountSession()
+        }
     }
 
     fun refreshNotificationPermission() {
@@ -667,7 +711,14 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     private val _reLoginPrompt = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 1)
     val reLoginPrompt: kotlinx.coroutines.flow.SharedFlow<String> get() = _reLoginPrompt
 
+    @Volatile private var lastReloginPromptAtMs = 0L
+    private val reloginPromptCooldownMs = 30_000L
+
+    @Synchronized
     fun promptQuayRelogin(reason: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (lastReloginPromptAtMs != 0L && now - lastReloginPromptAtMs in 0 until reloginPromptCooldownMs) return
+        lastReloginPromptAtMs = now
         _reLoginPrompt.tryEmit(reason)
     }
 
@@ -1461,12 +1512,13 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             // 本次自动恢复开始时的用户导航代号；期间用户点新建/切会话/切模式后，自动恢复不再抢页面。
             val navGenAtConnect = sessionNavigationGeneration
             try {
-                // 账号免密重连续票：一次性 ticket 10 分钟后过期且不可复用。
-                // 未显式传 ticket 但条目关联了 QuayRemote 账号设备时，用加密保存的账号会话现场换票，
-                // 覆盖启动自动连接 / 重试 / 切换主机等所有入口。
+                // 账号免密连续票：未显式传 ticket 但条目关联了 QuayRemote 账号设备时，
+                // 用加密保存的账号会话换取本次绑定票据；失败原因由结果类型区分，不能一律当成登录过期。
+                var preRenewedTicketOutcome: AccountTicketRenewal? = null
                 if (entry.kind == ConnectionKind.GATEWAY && entry.accountHostId.isNotBlank() && pendingAccountTicket.isBlank()) {
                     val renewed = renewAccountTicket(entry)
-                    if (renewed.isNotBlank()) pendingAccountTicket = renewed
+                    preRenewedTicketOutcome = renewed
+                    if (renewed is AccountTicketRenewal.Ok) pendingAccountTicket = renewed.ticket
                 }
                 var localPort = 0
                 var hostHeader = ""
@@ -1523,14 +1575,22 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                             showConnectingBanner("正在连接中…")
                             var ticket = pendingAccountTicket
                             pendingAccountTicket = ""
-                            if (ticket.isBlank()) ticket = renewAccountTicket(currentEntry)
                             if (ticket.isBlank()) {
-                                showErrorBanner("连接失败，点击重试")
-                                actionMessage = "QuayRemote 账号会话已失效，请重新登录"
-                                withContext(Dispatchers.Main) {
-                                    promptQuayRelogin("账号登录已过期，请重新登录以恢复连接")
+                                when (val renewed = preRenewedTicketOutcome ?: renewAccountTicket(currentEntry)) {
+                                    is AccountTicketRenewal.Ok -> ticket = renewed.ticket
+                                    is AccountTicketRenewal.SessionExpired -> {
+                                        showErrorBanner("连接失败，点击重试")
+                                        actionMessage = renewed.message
+                                        notifyAccountSessionExpired(renewed.message)
+                                        return@launch
+                                    }
+                                    is AccountTicketRenewal.Failed -> {
+                                        // 网络抖动/中转 5xx 等只显示失败原因，不拉起登录框。
+                                        showErrorBanner("连接失败，点击重试")
+                                        actionMessage = renewed.message
+                                        return@launch
+                                    }
                                 }
-                                return@launch
                             }
 
                             // 按用户「连接设置」解析路由：默认中继连接；自动模式优先同域网并在异常时熔断降级到中继；手动同域网模式不自动回退。
@@ -1565,13 +1625,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                     hostHeader = targetAuthority,
                                     allowInsecureTls = currentEntry.allowInsecureTls,
                                     credentialRefresher = {
-                                        val latestNow = registry.find(entry.id) ?: currentEntry
-                                        val freshTicket = kotlinx.coroutines.runBlocking { renewAccountTicket(latestNow) }
-                                        if (freshTicket.isNotBlank()) {
-                                            E2eSession.E2eCredential.Account(freshTicket)
-                                        } else {
-                                            null
-                                        }
+                                        renewAccountCredential(registry.find(entry.id) ?: currentEntry)
                                     },
                                     identityPinVerifier = { tunnelId, fingerprint, spk, kid ->
                                         val deviceId = currentEntry.accountHostId.ifBlank { tunnelId.orEmpty() }
@@ -1643,9 +1697,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                 is E2eSession.BindResult.AuthRejected -> {
                                     showErrorBanner("连接失败，点击重试")
                                     actionMessage = bindRes.reason
-                                    withContext(Dispatchers.Main) {
-                                        promptQuayRelogin(bindRes.reason)
-                                    }
                                     return@launch
                                 }
                                 is E2eSession.BindResult.Failed -> {
@@ -1655,7 +1706,9 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                                 is E2eSession.BindResult.Unsupported -> {
                                     showErrorBanner("连接失败，点击重试")
-                                    actionMessage = "目标设备未启用账号免密登录（宿主机插件版本过旧）"
+                                    actionMessage = bindRes.reason.ifBlank {
+                                        "目标设备未启用账号免密登录（宿主机插件版本过旧）"
+                                    }
                                     return@launch
                                 }
                             }
@@ -1695,13 +1748,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                     }
                                 },
                                 credentialRefresher = {
-                                    val latestNow = registry.find(entry.id) ?: currentEntry
-                                    val freshTicket = kotlinx.coroutines.runBlocking { renewAccountTicket(latestNow) }
-                                    if (freshTicket.isNotBlank()) {
-                                        E2eSession.E2eCredential.Account(freshTicket)
-                                    } else {
-                                        null
-                                    }
+                                    renewAccountCredential(registry.find(entry.id) ?: currentEntry)
                                 },
                             )
                             when (val bindRes = candidateE2e.ensureBound()) {
@@ -1713,13 +1760,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                 is E2eSession.BindResult.AuthRejected -> {
                                     showErrorBanner("连接失败，点击重试")
                                     actionMessage = bindRes.reason
-                                    // 账号票据被拒（无效/过期）时主动弹出登录框，让用户能重新登录换票，
-                                    // 而不是只把"账号票据无效或已过期"文案晾在那里无法恢复。
-                                    if (accountBind) {
-                                        withContext(Dispatchers.Main) {
-                                            promptQuayRelogin(bindRes.reason)
-                                        }
-                                    }
                                     return@launch
                                 }
                                 is E2eSession.BindResult.Failed -> {
@@ -1733,7 +1773,11 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                 is E2eSession.BindResult.Unsupported -> {
                                     if (accountBind || effectivePsk.isNotBlank()) {
                                         showErrorBanner("连接失败，点击重试")
-                                        actionMessage = if (accountBind) "目标设备未启用账号免密登录（宿主机插件版本过旧）" else "目标网关未启用 E2EE，无法使用 #k= 加密链接"
+                                        actionMessage = if (accountBind) {
+                                            bindRes.reason.ifBlank { "目标设备未启用账号免密登录（宿主机插件版本过旧）" }
+                                        } else {
+                                            "目标网关未启用 E2EE，无法使用 #k= 加密链接"
+                                        }
                                         return@launch
                                     }
                                     android.util.Log.i("DshVM", "gateway has no v2 E2EE password bind (${bindRes.reason}), falling back to legacy connect")
@@ -2001,42 +2045,37 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                                 val fallbackReason = if (!lanHealthy) "lan-health-unreachable" else "lan-unstable-reconnects($recentCount/45s)"
                                                 lanCooldownUntilMs[entry.id] = nowMs + 120_000L
                                                 if (lanFallbackInProgress.compareAndSet(false, true)) {
-                                                    val freshTicket = renewAccountTicket(latest)
-                                                    if (freshTicket.isBlank()) {
-                                                        lanFallbackInProgress.set(false)
-                                                        connectingStatus = "账号票据已失效，请重新登录"
-                                                        viewModelScope.launch(Dispatchers.Main) {
-                                                            promptQuayRelogin("账号登录已过期，请重新登录以恢复连接")
-                                                        }
-                                                        return@refreshLink false
-                                                    }
-                                                    android.util.Log.w("DshVM", "LAN degraded ($fallbackReason), falling back to relay for 120s")
-                                                    viewModelScope.launch(Dispatchers.Main) {
-                                                        try {
-                                                            if (activeLive === live) {
-                                                                closeActiveOnly()
-                                                                connectAndChat(latest, freshSession = false, accountTicket = freshTicket)
+                                                    when (val fresh = renewAccountTicket(latest)) {
+                                                        is AccountTicketRenewal.Ok -> {
+                                                            android.util.Log.w("DshVM", "LAN degraded ($fallbackReason), falling back to relay for 120s")
+                                                            val freshTicket = fresh.ticket
+                                                            viewModelScope.launch(Dispatchers.Main) {
+                                                                try {
+                                                                    if (activeLive === live) {
+                                                                        closeActiveOnly()
+                                                                        connectAndChat(latest, freshSession = false, accountTicket = freshTicket)
+                                                                    }
+                                                                } finally {
+                                                                    lanFallbackInProgress.set(false)
+                                                                }
                                                             }
-                                                        } finally {
+                                                        }
+                                                        is AccountTicketRenewal.SessionExpired -> {
                                                             lanFallbackInProgress.set(false)
+                                                            connectingStatus = fresh.message
+                                                            notifyAccountSessionExpired(fresh.message)
+                                                        }
+                                                        is AccountTicketRenewal.Failed -> {
+                                                            lanFallbackInProgress.set(false)
+                                                            connectingStatus = fresh.message
                                                         }
                                                     }
                                                 }
                                                 return@refreshLink false
                                             }
                                         }
-                                        // 账号 ticket 是一次性的：bind 成功即被服务端消费，
-                                        // 所以账号模式每次重连都无条件现场换新票。
-                                        val freshTicket = renewAccountTicket(latest)
-                                        if (freshTicket.isNotBlank()) {
-                                            activeE2e.credential = E2eSession.E2eCredential.Account(freshTicket)
-                                        } else {
-                                            connectingStatus = "账号票据已失效，请重新登录"
-                                            viewModelScope.launch(Dispatchers.Main) {
-                                                promptQuayRelogin("账号登录已过期，请重新登录以恢复连接")
-                                            }
-                                            return@refreshLink false
-                                        }
+                                        // 重连先复用现有账号票据；仅临期或宿主机明确返回 invalid_account_ticket 时
+                                        // 才由 E2eSession.credentialRefresher 换票，避免网络抖动时把重连卡在一次额外换票请求上。
                                     } else if (latestPsk.isNotBlank()) {
                                         activeE2e.credential = E2eSession.E2eCredential.Psk(latestPsk)
                                     } else if (latest.connectPassword.isNotBlank()) {
@@ -2046,15 +2085,14 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                         is E2eSession.BindResult.Success -> true
                                         is E2eSession.BindResult.AuthRejected -> {
                                             connectingStatus = re.reason
-                                            if (activeE2e.credential is E2eSession.E2eCredential.Account) {
-                                                viewModelScope.launch(Dispatchers.Main) {
-                                                    promptQuayRelogin("账号登录已过期，请重新登录以恢复连接")
-                                                }
-                                            }
                                             false
                                         }
-                                        else -> {
-                                            connectingStatus = "端到端加密会话重连中…"
+                                        is E2eSession.BindResult.Failed -> {
+                                            connectingStatus = re.reason
+                                            false
+                                        }
+                                        is E2eSession.BindResult.Unsupported -> {
+                                            connectingStatus = re.reason
                                             false
                                         }
                                     }
@@ -5678,17 +5716,17 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             live.executeCommand(canonical)
                 .onSuccess { msg ->
-                    actionMessage = msg
+                    actionMessage = com.dsh.remote.gateway.CommandResultText.humanizeSuccess(canonical, msg)
                     actionUndo = null
                     // /skills import、/rules … 这类会改变目录的指令执行完立刻让浮层失效
                     live.invalidateSlashCatalog()
                     runCatching { live.refreshSlashCatalog(force = true) }
                 }
                 .onFailure { err ->
-                    val text = err.message ?: "未知错误"
+                    val rawText = (err as? LiveSession.CommandRejected)?.text ?: err.message.orEmpty()
                     actionMessage = commandFailureMessage(err)
                     actionUndo = null
-                    if (err !is LiveSession.CommandRejected && SlashDispatch.wantsArgumentCompletion(text)) {
+                    if (SlashDispatch.wantsArgumentCompletion(rawText)) {
                         _composerDraft.value = canonical.substringBefore(' ').trimEnd() + " "
                     }
                 }
@@ -5796,15 +5834,17 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                     if (fresh.route == SlashRoute.COMMAND) {
                         live.executeCommand(fresh.line, files)
                             .onSuccess { msg ->
-                                if (msg.isNotBlank()) { actionMessage = msg; actionUndo = null }
+                                if (msg.isNotBlank()) {
+                                    actionMessage = com.dsh.remote.gateway.CommandResultText.humanizeSuccess(fresh.line, msg)
+                                    actionUndo = null
+                                }
                                 live.invalidateSlashCatalog()
                             }
                             .onFailure { err ->
+                                val rawText = (err as? LiveSession.CommandRejected)?.text ?: err.message.orEmpty()
                                 actionMessage = commandFailureMessage(err)
                                 actionUndo = null
-                                if (err !is LiveSession.CommandRejected &&
-                                    SlashDispatch.wantsArgumentCompletion(err.message)
-                                ) {
+                                if (SlashDispatch.wantsArgumentCompletion(rawText)) {
                                     _composerDraft.value = fresh.line.substringBefore(' ').trimEnd() + " "
                                 }
                             }
@@ -5830,11 +5870,17 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                     val fresh = SlashDispatch.classify(trimmed, live.commandNames(), live.skillNames())
                     if (fresh.route == SlashRoute.COMMAND) {
                         live.executeCommand(fresh.line, files)
-                            .onSuccess { msg -> if (msg.isNotBlank()) { actionMessage = msg; actionUndo = null } }
+                            .onSuccess { msg ->
+                                if (msg.isNotBlank()) {
+                                    actionMessage = com.dsh.remote.gateway.CommandResultText.humanizeSuccess(fresh.line, msg)
+                                    actionUndo = null
+                                }
+                            }
                             .onFailure { err ->
-                                actionMessage = "指令失败：${err.message ?: "未知错误"}"
+                                val rawText = (err as? LiveSession.CommandRejected)?.text ?: err.message.orEmpty()
+                                actionMessage = commandFailureMessage(err)
                                 actionUndo = null
-                                if (SlashDispatch.wantsArgumentCompletion(err.message)) {
+                                if (SlashDispatch.wantsArgumentCompletion(rawText)) {
                                     _composerDraft.value = fresh.line.substringBefore(' ').trimEnd() + " "
                                 }
                             }
@@ -7619,14 +7665,35 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             if (decision.route == SlashRoute.LOCAL_UI || decision.route == SlashRoute.COMMAND) {
+                if (decision.route == SlashRoute.COMMAND) {
+                    val acceptsAttachments = decision.name == "goal" || decision.name == "plan" ||
+                        live.commandsFlow.value.firstOrNull { it.name == decision.name }?.supportsAttachments == true
+                    if ((images.isNotEmpty() || files.isNotEmpty()) && (!acceptsAttachments || images.isNotEmpty())) {
+                        actionMessage = "/${decision.name} 不支持当前附件，请先移除附件"
+                        actionUndo = null
+                        return false
+                    }
+                }
                 clearPendingAttachments()
                 viewModelScope.launch(Dispatchers.IO) {
                     if (bot.sessionId.isNotBlank() && live.sessionId != bot.sessionId) {
                         live.openSession(bot.sessionId)
                     }
                     live.executeCommand(decision.line, files)
-                        .onSuccess { msg -> if (msg.isNotBlank()) { actionMessage = msg; actionUndo = null } }
-                        .onFailure { err -> actionMessage = commandFailureMessage(err); actionUndo = null }
+                        .onSuccess { msg ->
+                            if (msg.isNotBlank()) {
+                                actionMessage = com.dsh.remote.gateway.CommandResultText.humanizeSuccess(decision.line, msg)
+                                actionUndo = null
+                            }
+                        }
+                        .onFailure { err ->
+                            val rawText = (err as? LiveSession.CommandRejected)?.text ?: err.message.orEmpty()
+                            actionMessage = commandFailureMessage(err)
+                            actionUndo = null
+                            if (SlashDispatch.wantsArgumentCompletion(rawText)) {
+                                _composerDraft.value = decision.line.substringBefore(' ').trimEnd() + " "
+                            }
+                        }
                 }
                 return true
             }

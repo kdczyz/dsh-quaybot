@@ -60,7 +60,7 @@ class LoadingNavigationPersistenceTest {
         assertTrue("sidebar visibility must be reported back to the host", "onLeftSidebarVisibilityChanged = { leftSidebarOpen = it }" in app)
         assertTrue("right sidebar visibility must be reported back to the host", "onRightSidebarVisibilityChanged = { rightSidebarOpen = it }" in app)
         assertTrue("ChatReplicaScreen must expose left sidebar visibility changes", "onLeftSidebarVisibilityChanged: (Boolean) -> Unit" in screen)
-        assertTrue("ChatReplicaScreen must emit sidebar visibility", "onLeftSidebarVisibilityChanged(showSidebar)" in screen)
+        assertTrue("ChatReplicaScreen must emit sidebar visibility", "onLeftSidebarVisibilityChanged(left)" in screen)
         assertTrue("settings content must use a stable lambda", "val sidebarSettingsContent: @Composable (onClose: () -> Unit) -> Unit = remember" in app)
     }
 

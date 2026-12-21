@@ -55,6 +55,47 @@ class QuayRemoteModelsTest {
     }
 
     @Test
+    fun ticketFailure_classifiesOnlyExplicitSessionExpiryAsRelogin() {
+        assertTrue(
+            QuayRemoteModels.isAccountSessionExpired(
+                QuayRemoteModels.TicketResult(false, "", "账号登录已过期，请重新登录", code = "account_session_required", httpStatus = 401),
+            ),
+        )
+        // 未解析出 JSON 的 401 也属于会话失效
+        assertTrue(
+            QuayRemoteModels.isAccountSessionExpired(
+                QuayRemoteModels.TicketResult(false, "", "HTTP 401", code = "", httpStatus = 401),
+            ),
+        )
+        // 网络异常、5xx、限流、403 权限/风控、票据签发失败都不能触发重新登录
+        assertFalse(
+            QuayRemoteModels.isAccountSessionExpired(
+                QuayRemoteModels.TicketResult(false, "", "票据请求失败：timeout", httpStatus = 0),
+            ),
+        )
+        assertFalse(
+            QuayRemoteModels.isAccountSessionExpired(
+                QuayRemoteModels.TicketResult(false, "", "票据签发失败", code = "ticket_failed", httpStatus = 500),
+            ),
+        )
+        assertFalse(
+            QuayRemoteModels.isAccountSessionExpired(
+                QuayRemoteModels.TicketResult(false, "", "该设备不属于当前账号", code = "host_not_owned", httpStatus = 403),
+            ),
+        )
+        assertFalse(
+            QuayRemoteModels.isAccountSessionExpired(
+                QuayRemoteModels.TicketResult(false, "", "请求失败（HTTP 403）", code = "", httpStatus = 403),
+            ),
+        )
+        assertFalse(
+            QuayRemoteModels.isAccountSessionExpired(
+                QuayRemoteModels.TicketResult(false, "", "获取绑定票据失败", code = "invalid_account_ticket", httpStatus = 401),
+            ),
+        )
+    }
+
+    @Test
     fun parseHosts_success_parsesAllFields() {
         val raw = """
             {"ok":true,"email":"1206047395@qq.com","gatewayUrl":"https://quaybot.cc.cd","hosts":[

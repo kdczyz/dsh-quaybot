@@ -177,21 +177,58 @@ object QuayRemoteModels {
         return LoginResult(true, email, cookie, hosts, null)
     }
 
-    /** `/api/auth/app-ticket` 的票据结果。code 保留服务端错误码供上层识别会话失效；error 是展示文案。 */
-    data class TicketResult(val ok: Boolean, val ticket: String, val error: String? = null, val code: String = "")
+    /** `/api/auth/app-ticket` 的票据结果。code/httpStatus 保留服务端语义供上层区分会话失效与瞬时故障。 */
+    data class TicketResult(
+        val ok: Boolean,
+        val ticket: String,
+        val error: String? = null,
+        val code: String = "",
+        val httpStatus: Int = 0,
+    )
 
-    fun parseTicketResponse(raw: String?): TicketResult {
-        if (raw.isNullOrBlank()) return TicketResult(false, "", "响应为空")
+    /** 明确代表“账号会话失效”的 app-ticket 错误码。 */
+    private val ACCOUNT_SESSION_EXPIRED_CODES = setOf(
+        "account_session_required",
+        "session_expired",
+        "invalid_session",
+        "not_logged_in",
+        "unauthorized",
+    )
+
+    /**
+     * 判断 app-ticket 失败是否真的由账号会话失效引起。
+     * 网络异常（httpStatus=0）、5xx、CDN/WAF 的 403、host_not_owned、票据签发失败等
+     * 都不属于账号过期，不能据此拉起重新登录。
+     */
+    fun isAccountSessionExpired(result: TicketResult): Boolean {
+        if (result.ok) return false
+        val code = result.code.trim().lowercase()
+        if (code in ACCOUNT_SESSION_EXPIRED_CODES) return true
+        return result.httpStatus == 401 && code.isBlank()
+    }
+
+    fun parseTicketResponse(raw: String?, httpStatus: Int = 0): TicketResult {
+        if (raw.isNullOrBlank()) return TicketResult(false, "", "响应为空", httpStatus = httpStatus)
         val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
-            ?: return TicketResult(false, "", "响应格式错误")
+            ?: return TicketResult(false, "", "响应格式错误", httpStatus = httpStatus)
         val ok = obj["ok"]?.jsonPrimitive?.content?.equals("true", ignoreCase = true) == true
         if (!ok) {
             val msg = obj["message"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
             val err = obj["error"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }.orEmpty()
-            return TicketResult(false, "", msg ?: err.ifBlank { "获取绑定票据失败" }, code = err)
+            return TicketResult(
+                false,
+                "",
+                msg ?: err.ifBlank { "获取绑定票据失败" },
+                code = err,
+                httpStatus = httpStatus,
+            )
         }
         val ticket = obj["ticket"]?.jsonPrimitive?.content.orEmpty()
-        return if (ticket.isNotBlank()) TicketResult(true, ticket, null) else TicketResult(false, "", "票据为空")
+        return if (ticket.isNotBlank()) {
+            TicketResult(true, ticket, null, httpStatus = httpStatus)
+        } else {
+            TicketResult(false, "", "票据为空", code = "empty_ticket", httpStatus = httpStatus)
+        }
     }
 
     /** `/api/account/hosts` 的成功响应。 */

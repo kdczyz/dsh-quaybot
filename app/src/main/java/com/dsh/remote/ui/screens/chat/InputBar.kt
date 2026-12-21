@@ -2,7 +2,9 @@ package com.dsh.remote.ui.screens.chat
 
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -13,7 +15,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -54,9 +58,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Queue
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Stop
@@ -120,6 +127,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -149,26 +157,63 @@ import kotlinx.coroutines.withContext
 private val SpringEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 private const val SpringDurationMs = 260
 
-/**
- * 展开/收起的阻尼曲线：先快后慢（ease-out cubic），起手迅速冲出、末段平滑收住不过冲。
- * cubic-bezier(0.16, 1, 0.3, 1)：与流式水墨入场同一族，但用于整卡展开的高度/位移。
- */
+/** 胶囊区展开/收起的阻尼曲线与时长（先快后慢、收起干脆）。 */
 private val DockExpandEase = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
-private const val DockExpandDurationMs = 260
-private const val DockCollapseDurationMs = 200
+private const val DockExpandDurationMs = 240
+private const val DockCollapseDurationMs = 180
+
+/** 胶囊区统一折叠高度（与 [DockCardReservedHeightDp] 一致，消除高度跳变）。 */
+private val DockPillHeightDp: Dp = 38.dp
 
 /**
  * 计划卡/排队卡的稳定高度口径（驱动正文 padding）：只取折叠态单行的高度，
- * 展开态的高度变化不进 padding（展开列表在卡片内部 overlay，不推挤正文）。
- * [rowCount]>0 表示计划卡（略高），否则排队卡。
+ * 展开态的高度变化不进 padding。
  */
-internal fun dockStableHeightDp(todosRowCount: Int): androidx.compose.ui.unit.Dp =
-    if (todosRowCount > 0) 44.dp else 40.dp
+internal fun dockStableHeightDp(todosRowCount: Int): Dp =
+    if (todosRowCount > 0) DockPillHeightDp else DockPillHeightDp
+
+/** 输入栏上方 4 类状态胶囊。 */
+internal enum class DockKind { PROCESS, QUEUE, PLAN, GOAL }
+
+/** 按视觉优先级返回当前活跃的胶囊列表（纯函数，便于单测）。 */
+internal fun resolveActiveDockKinds(
+    hasProcess: Boolean,
+    hasQueue: Boolean,
+    hasPlan: Boolean,
+    hasGoal: Boolean,
+): List<DockKind> = buildList {
+    if (hasProcess) add(DockKind.PROCESS)
+    if (hasQueue) add(DockKind.QUEUE)
+    if (hasPlan) add(DockKind.PLAN)
+    if (hasGoal) add(DockKind.GOAL)
+}
+
+/** 胶囊点击后的展开状态机：点已展开项收起，点其他项平滑切换（纯函数）。 */
+internal fun resolveNextExpandedDock(
+    current: DockKind?,
+    clicked: DockKind,
+    activeKinds: List<DockKind>,
+): DockKind? {
+    if (clicked !in activeKinds) return null
+    return if (current == clicked) null else clicked
+}
+
+/** 活跃胶囊集合变化时自愈：仅在当前展开项本身消失时收起，不影响其他胶囊。 */
+internal fun pruneExpandedDock(
+    current: DockKind?,
+    activeKinds: List<DockKind>,
+): DockKind? = if (current != null && current in activeKinds) current else null
+
+/** 将撤回编辑的排队消息文本合并进输入框（已有草稿时换行追加，避免误丢输入）。 */
+internal fun mergeRecalledQueueText(existingDraft: String, recalledText: String): String {
+    val cleanRecalled = recalledText.trim()
+    if (cleanRecalled.isEmpty()) return existingDraft
+    return if (existingDraft.isBlank()) cleanRecalled
+    else "${existingDraft.trimEnd()}\n$cleanRecalled"
+}
 
 /**
  * 胶囊卡片的按压反馈调制器：按下时轻微缩小 + 降低不透明度，松手回弹。
- * - 展开收起类（胶囊整体可点）：spring 回弹，手感明确；
- * - 与「拖拽瞬间咬死 / 复制利落对勾」刻意区分，不共用同一缓动。
  */
 @Composable
 private fun Modifier.capsulePress(
@@ -178,9 +223,7 @@ private fun Modifier.capsulePress(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) scaleDown else 1f,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.55f, stiffness = 520f
-        ),
+        animationSpec = spring(dampingRatio = 0.58f, stiffness = 540f),
         label = "capsule-press",
     )
     return this.graphicsLayer {
@@ -194,7 +237,7 @@ private fun Modifier.capsulePress(
 /**
  * Dock 外壳半径口径：短边一半，但封顶到 [maxCornerPx]。
  *
- * - 折叠态很矮（高约 34–42dp）：`min(宽,高)/2` 小于封顶值 → 完美胶囊。
+ * - 折叠态很矮（高约 38dp）：`min(宽,高)/2` 小于封顶值 → 完美胶囊。
  * - 展开态变高：`min(宽,高)/2` 超过封顶 → 半径恒定 [maxCornerPx]，呈圆角长方形，
  *   四角不再随高度膨胀成半圆/整圆，两侧文字不会被裁。
  * - `min` 在交叉点连续，展开/收起动画全程半径平滑变化，无跳变。
@@ -203,12 +246,10 @@ internal fun dockShellRadiusPx(widthPx: Float, heightPx: Float, maxCornerPx: Flo
     minOf(minOf(widthPx, heightPx) / 2f, maxCornerPx)
 
 /** 展开态外壳圆角上限（dp）：超过它就用固定圆角长方形，不再长成圆。 */
-private val DockMaxCornerRadius = 20.dp
+private val DockMaxCornerRadius = 18.dp
 
 /**
  * Dock 外壳 Shape：胶囊 ↔ 圆角长方形自适应（见 [dockShellRadiusPx]）。
- * 比旧的 `RoundedCornerShape(999.dp)`（对 X/Y 分别 clamp，拉高后 Y 半径跟着变大 → 椭圆）
- * 和旧的 StadiumShape（半径恒等于短边一半，拉高后变整圆）都稳。
  */
 private class DockShellShape(private val maxCorner: Dp) : Shape {
     override fun createOutline(
@@ -229,19 +270,21 @@ private class DockShellShape(private val maxCorner: Dp) : Shape {
 
 /** 胶囊统一圆角：矮时胶囊、高时封顶成长方形（拉长不变成圆）。 */
 private val CapsuleShape: Shape = DockShellShape(DockMaxCornerRadius)
+private val DockPanelShape = RoundedCornerShape(18.dp)
+
+private val TabularNumStyle = TextStyle(fontFeatureSettings = "tnum")
 
 /**
- * 展开内容区：位于胶囊头部上方，与头部同属一枚胶囊。
- * 展开时以底边（贴头部的一侧）为锚点**向上生长**——展开内容出现在头部上方，
- * 绝不向下顶进输入框。收起时反向收回底边。展开/收起共用先快后慢阻尼曲线 [DockExpandEase]。
+ * 展开内容区：内联在胶囊/面板上方，以底边（贴头部/胶囊条的一侧）为锚点**向上生长**，
+ * 收起时反向收回底边。同一 composition 内驱动状态，彻底消除 Popup 不同步与收起失效。
  */
 @Composable
 private fun DockExpandContent(
     expanded: Boolean,
-    maxHeight: androidx.compose.ui.unit.Dp = 200.dp,
+    maxHeight: Dp = 236.dp,
     content: @Composable () -> Unit,
 ) {
-    androidx.compose.animation.AnimatedVisibility(
+    AnimatedVisibility(
         visible = expanded,
         enter = expandVertically(
             expandFrom = Alignment.Bottom,
@@ -263,15 +306,13 @@ private fun DockExpandContent(
     }
 }
 
-/**
- * 展开面板标题栏右侧的明确「收起」按钮：小胶囊 + 向上箭头，按下有按压反馈。
- */
+/** 展开态标题栏右侧的明确「收起」按钮：向下箭头指回胶囊锚点，按下有按压反馈。 */
 @Composable
 private fun CollapsePill(onClick: () -> Unit, tint: Color) {
     val interaction = remember { MutableInteractionSource() }
     Surface(
         shape = CapsuleShape,
-        color = tint.copy(alpha = 0.12f),
+        color = tint.copy(alpha = 0.11f),
         modifier = Modifier
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .capsulePress(interaction, scaleDown = 0.92f),
@@ -279,10 +320,10 @@ private fun CollapsePill(onClick: () -> Unit, tint: Color) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
         ) {
             Icon(
-                Icons.Filled.KeyboardArrowUp,
+                Icons.Filled.KeyboardArrowDown,
                 contentDescription = "收起",
                 tint = tint,
                 modifier = Modifier.size(14.dp),
@@ -292,111 +333,464 @@ private fun CollapsePill(onClick: () -> Unit, tint: Color) {
     }
 }
 
+/** 折叠态旋转箭头：收起时朝上（暗示向上展开），展开时旋转 180° 朝下。 */
+@Composable
+private fun DockChevron(expanded: Boolean, tint: Color, size: Dp = 17.dp) {
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(220, easing = DockExpandEase),
+        label = "dock-chevron",
+    )
+    Icon(
+        Icons.Filled.KeyboardArrowUp,
+        contentDescription = if (expanded) "收起" else "展开",
+        tint = tint,
+        modifier = Modifier.size(size).graphicsLayer { rotationZ = rotation },
+    )
+}
+
+/** 胶囊语义色板。 */
+private data class DockPalette(
+    val bg: Color,
+    val border: Color,
+    val divider: Color,
+    val rowBg: Color,
+    val primaryText: Color,
+    val mutedText: Color,
+    val processAccent: Color,
+    val queueAccent: Color,
+    val queueWarn: Color,
+    val planAccent: Color,
+    val goalAccent: Color,
+    val doneAccent: Color,
+    val danger: Color,
+)
+
+@Composable
+private fun rememberDockPalette(isLight: Boolean): DockPalette = remember(isLight) {
+    if (isLight) {
+        DockPalette(
+            bg = Color(0xFFFFFFFF),
+            border = Color(0xFFE2E8F0),
+            divider = Color(0xFFEDF1F7),
+            rowBg = Color(0xFFF5F7FA),
+            primaryText = Color(0xFF1F2937),
+            mutedText = Color(0xFF6B7280),
+            processAccent = Color(0xFF16A34A),
+            queueAccent = Color(0xFF2563EB),
+            queueWarn = Color(0xFFD97706),
+            planAccent = Color(0xFF4F46E5),
+            goalAccent = Color(0xFF7C3AED),
+            doneAccent = Color(0xFF16A34A),
+            danger = Color(0xFFDC2626),
+        )
+    } else {
+        DockPalette(
+            bg = SurfaceWhite,
+            border = BorderLight,
+            divider = Color.White.copy(alpha = 0.07f),
+            rowBg = ChipBg,
+            primaryText = Color(0xFFE5E7EB),
+            mutedText = Color(0xFF9CA3AF),
+            processAccent = Color(0xFF4ADE80),
+            queueAccent = LinkBlue,
+            queueWarn = Color(0xFFFBBF24),
+            planAccent = Color(0xFF818CF8),
+            goalAccent = Color(0xFFA78BFA),
+            doneAccent = Color(0xFF4ADE80),
+            danger = Color(0xFFEF4444),
+        )
+    }
+}
+
+private fun DockPalette.accentFor(
+    kind: DockKind,
+    todos: List<DshCards.Todo>,
+    goal: DshCards.GoalState?,
+): Color = when (kind) {
+    DockKind.PROCESS -> processAccent
+    DockKind.QUEUE -> queueAccent
+    DockKind.PLAN -> if (todos.isNotEmpty() && todos.all { it.completed }) doneAccent else planAccent
+    DockKind.GOAL -> when {
+        goal?.isPaused == true -> mutedText
+        goal?.isCompleted == true -> doneAccent
+        else -> goalAccent
+    }
+}
+
+private fun dockIconFor(kind: DockKind) = when (kind) {
+    DockKind.PROCESS -> Icons.Filled.Terminal
+    DockKind.QUEUE -> Icons.Filled.Queue
+    DockKind.PLAN -> Icons.Filled.Checklist
+    DockKind.GOAL -> Icons.Filled.Flag
+}
+
+private fun dockPanelTitle(
+    kind: DockKind,
+    commands: List<LiveSession.RunningCommandItem>,
+    queuedItems: List<LiveSession.QueuedMessageItem>,
+    todos: List<DshCards.Todo>,
+    planMode: DshCards.PlanModeState?,
+    goal: DshCards.GoalState?,
+): String = when (kind) {
+    DockKind.PROCESS -> "运行中进程 · ${commands.size} 项"
+    DockKind.QUEUE -> "待发送队列 · ${queuedItems.size} 条"
+    DockKind.PLAN -> if (todos.isNotEmpty()) {
+        "任务计划 · ${todos.count { it.completed }}/${todos.size}"
+    } else {
+        "计划模式 · ${planMode?.statusLabel().orEmpty().ifBlank { "已开启" }}"
+    }
+    DockKind.GOAL -> "目标模式 · ${goal?.statusLabel().orEmpty().ifBlank { "进行中" }}"
+}
+
+private fun dockChipLabel(
+    kind: DockKind,
+    totalKinds: Int,
+    commands: List<LiveSession.RunningCommandItem>,
+    queuedItems: List<LiveSession.QueuedMessageItem>,
+    todos: List<DshCards.Todo>,
+    goal: DshCards.GoalState?,
+): String = when {
+    totalKinds <= 2 -> when (kind) {
+        DockKind.PROCESS -> "${commands.size} 项进程"
+        DockKind.QUEUE -> "队列 ${queuedItems.size} 条"
+        DockKind.PLAN -> if (todos.isNotEmpty()) "计划 ${todos.count { it.completed }}/${todos.size}" else "计划模式"
+        DockKind.GOAL -> if (goal?.isPaused == true) "目标 · 暂停" else "目标模式"
+    }
+    else -> when (kind) {
+        DockKind.PROCESS -> "进程 ${commands.size}"
+        DockKind.QUEUE -> "队列 ${queuedItems.size}"
+        DockKind.PLAN -> if (todos.isNotEmpty()) "计划 ${todos.count { it.completed }}/${todos.size}" else "计划"
+        DockKind.GOAL -> if (goal?.isPaused == true) "目标·停" else "目标"
+    }
+}
+
 /**
- * 专用卡片区（输入栏上方）：
- * - 分两组：任务组（终端 + 计划）与 插话/排队组。
- * - 两组都在：左右各一枚胶囊（一分为二）；插话/排队单独显示、不并入折叠计数。
- *   点任一半 → 两枚胶囊以「水滴融合」动效合并成一枚，并向上展开全部子卡。
- * - 只有一组：直接显示那张卡，不分割、不融合。
+ * 输入栏上方状态胶囊区（进程 / 排队 / 计划 / 目标模式）：
+ * - **无活跃项**：不渲染内容，仅维持最小预留高度上报。
+ * - **单个胶囊**：全宽单一胶囊，点击向上内联展开明细（底栏稳固不动，无重复标题栏）。
+ * - **多个胶囊**：底部并排紧凑分段胶囊条（2 枚均分 / 3 枚均分 / 4 枚可横滑），
+ *   点任一胶囊在上方**内联**向上展开对应面板，点其他胶囊平滑切换，再点或点「收起」收回。
+ *   彻底移除旧版 Popup，修复展开抖动、收起失效与双项遮蔽问题。
  */
 @Composable
 private fun DockStackArea(
-    terminal: @Composable () -> Unit,
-    plan: @Composable () -> Unit,
-    queue: @Composable () -> Unit,
-    hasTerminal: Boolean,
-    hasPlan: Boolean,
-    hasQueue: Boolean,
-    terminalSummary: String,
-    planSummary: String,
-    queueSummary: String,
+    runningCommands: List<LiveSession.RunningCommandItem>,
+    queuedItems: List<LiveSession.QueuedMessageItem>,
+    todos: List<DshCards.Todo>,
+    planMode: DshCards.PlanModeState?,
+    goal: DshCards.GoalState?,
     isLight: Boolean,
+    onInterruptCommand: (LiveSession.RunningCommandItem) -> Unit,
+    onRecallQueuedItem: (LiveSession.QueuedMessageItem) -> Unit,
+    onRemoveQueuedItem: (String) -> Unit,
+    onSteerAllQueued: () -> Unit,
+    onExecuteSlashCommand: (String) -> Unit,
+    onFillInput: (String) -> Unit,
     onHeightChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val hasTask = hasTerminal || hasPlan
-    val hasComm = hasQueue
-    val totalKinds = (if (hasTerminal) 1 else 0) + (if (hasPlan) 1 else 0) + (if (hasQueue) 1 else 0)
-    if (totalKinds == 0) {
+    val activeKinds = remember(
+        runningCommands.isNotEmpty(),
+        queuedItems.isNotEmpty(),
+        todos.isNotEmpty() || planMode?.active == true,
+        goal != null,
+    ) {
+        resolveActiveDockKinds(
+            hasProcess = runningCommands.isNotEmpty(),
+            hasQueue = queuedItems.isNotEmpty(),
+            hasPlan = todos.isNotEmpty() || planMode?.active == true,
+            hasGoal = goal != null,
+        )
+    }
+    if (activeKinds.isEmpty()) {
         LaunchedEffect(Unit) { onHeightChange(0) }
         return
     }
 
-    var expanded by remember { mutableStateOf(false) }
-    LaunchedEffect(totalKinds) { if (totalKinds <= 1) expanded = false }
+    var expandedKind by remember { mutableStateOf<DockKind?>(null) }
+    // 退场动画期间保留上一项类型，避免面板缩回时内容瞬间空白闪烁。
+    var displayedKind by remember { mutableStateOf<DockKind?>(null) }
 
-    val tint = if (isLight) Color(0xFF6B7280) else Color(0xFF9CA3AF)
-    val shellBg = if (isLight) Color(0xFFFDFEFE) else SurfaceWhite
-    val shellBorder = if (isLight) Color(0xFFE2E8F0) else BorderLight
-    val primaryText = if (isLight) Color(0xFF1F2937) else Color(0xFFE5E7EB)
-    val taskColor = if (isLight) Color(0xFF16A34A) else Color(0xFF4ADE80)
-    val commColor = if (isLight) Color(0xFF2563EB) else LinkBlue
+    LaunchedEffect(activeKinds) {
+        val pruned = pruneExpandedDock(expandedKind, activeKinds)
+        if (pruned != expandedKind) expandedKind = pruned
+    }
+    LaunchedEffect(expandedKind) {
+        if (expandedKind != null) displayedKind = expandedKind
+    }
+
+    val palette = rememberDockPalette(isLight)
+    val shadowColor = if (isLight) Color(0xFF0F172A).copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.25f)
+
+    // 单胶囊模式下，单条运行中进程直接带停止按钮，不可展开。
+    val singleKind = activeKinds.singleOrNull()
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = DockCardReservedHeightDp)
             .onSizeChanged { onHeightChange(it.height) },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        when {
-            // 两组都在：一分为二 + 水滴融合展开。
-            hasTask && hasComm -> SplitDockRow(
-                expanded = expanded,
-                onExpand = { expanded = true },
-                taskSummary = listOfNotNull(terminalSummary.takeIf { hasTerminal }, planSummary.takeIf { hasPlan }).joinToString(" · "),
-                commSummary = queueSummary,
-                taskColor = taskColor,
-                commColor = commColor,
-                shellBg = shellBg,
-                shellBorder = shellBorder,
-                primaryText = primaryText,
-                tint = tint,
+        if (singleKind != null) {
+            SingleDockCapsule(
+                kind = singleKind,
+                expanded = expandedKind == singleKind,
+                onToggle = {
+                    val canExpand = singleKind != DockKind.PROCESS || runningCommands.size > 1
+                    expandedKind = if (canExpand) {
+                        resolveNextExpandedDock(expandedKind, singleKind, activeKinds)
+                    } else null
+                },
+                onCollapse = { expandedKind = null },
+                commands = runningCommands,
+                queuedItems = queuedItems,
+                todos = todos,
+                planMode = planMode,
+                goal = goal,
+                palette = palette,
                 isLight = isLight,
+                shadowColor = shadowColor,
+                onInterruptCommand = onInterruptCommand,
+                onRecallQueuedItem = { item ->
+                    expandedKind = null
+                    onRecallQueuedItem(item)
+                },
+                onRemoveQueuedItem = onRemoveQueuedItem,
+                onSteerAllQueued = onSteerAllQueued,
+                onExecuteSlashCommand = onExecuteSlashCommand,
+                onFillInput = { text ->
+                    expandedKind = null
+                    onFillInput(text)
+                },
             )
-            // 只有任务组：不分割，直接显示终端或计划胶囊（它自己管理展开明细）。
-            hasTask -> if (hasTerminal) terminal() else plan()
-            // 只有插话/排队：不分割，直接显示。
-            else -> queue()
+        } else {
+            // 多胶囊模式：上方内联展开面板（与底部胶囊条同处一个 composition）。
+            AnimatedVisibility(
+                visible = expandedKind != null,
+                enter = expandVertically(
+                    expandFrom = Alignment.Bottom,
+                    animationSpec = tween(DockExpandDurationMs, easing = DockExpandEase),
+                ) + fadeIn(tween(DockExpandDurationMs, easing = DockExpandEase)),
+                exit = shrinkVertically(
+                    shrinkTowards = Alignment.Bottom,
+                    animationSpec = tween(DockCollapseDurationMs, easing = DockExpandEase),
+                ) + fadeOut(tween(DockCollapseDurationMs, easing = DockExpandEase)),
+            ) {
+                val shownKind = displayedKind ?: activeKinds.first()
+                val shownAccent = palette.accentFor(shownKind, todos, goal)
+                Surface(
+                    shape = DockPanelShape,
+                    color = palette.bg,
+                    border = BorderStroke(0.5.dp, palette.border),
+                    shadowElevation = if (isLight) 2.dp else 0.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // 单一清晰标题栏 + 右侧可选动作 + 明确「收起」按钮
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                dockIconFor(shownKind),
+                                contentDescription = null,
+                                tint = shownAccent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = dockPanelTitle(shownKind, runningCommands, queuedItems, todos, planMode, goal),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TabularNumStyle,
+                                modifier = Modifier.weight(1f),
+                            )
+                            DockHeaderTrailingAction(
+                                kind = shownKind,
+                                queuedItems = queuedItems,
+                                planMode = planMode,
+                                palette = palette,
+                                onSteerAllQueued = onSteerAllQueued,
+                                onExecuteSlashCommand = onExecuteSlashCommand,
+                            )
+                            CollapsePill(onClick = { expandedKind = null }, tint = palette.mutedText)
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
+                        AnimatedContent(
+                            targetState = shownKind,
+                            transitionSpec = {
+                                (fadeIn(tween(180, easing = DockExpandEase)) +
+                                    scaleIn(initialScale = 0.985f, animationSpec = tween(180, easing = DockExpandEase)))
+                                    .togetherWith(fadeOut(tween(110)))
+                                    .using(SizeTransform(clip = false))
+                            },
+                            label = "dock-panel-switch",
+                        ) { k ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 228.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                DockPanelBody(
+                                    kind = k,
+                                    commands = runningCommands,
+                                    queuedItems = queuedItems,
+                                    todos = todos,
+                                    planMode = planMode,
+                                    goal = goal,
+                                    palette = palette,
+                                    isLight = isLight,
+                                    onInterruptCommand = onInterruptCommand,
+                                    onRecallQueuedItem = { item ->
+                                        expandedKind = null
+                                        onRecallQueuedItem(item)
+                                    },
+                                    onRemoveQueuedItem = onRemoveQueuedItem,
+                                    onExecuteSlashCommand = onExecuteSlashCommand,
+                                    onFillInput = { text ->
+                                        expandedKind = null
+                                        onFillInput(text)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 底部稳固的多胶囊分段条
+            MultiDockPillStrip(
+                activeKinds = activeKinds,
+                expandedKind = expandedKind,
+                commands = runningCommands,
+                queuedItems = queuedItems,
+                todos = todos,
+                goal = goal,
+                palette = palette,
+                isLight = isLight,
+                onClickKind = { kind ->
+                    expandedKind = resolveNextExpandedDock(expandedKind, kind, activeKinds)
+                },
+            )
         }
     }
+}
 
-    // 融合后向上展开全部子卡（不进 padding，覆盖在消息区上方）。
-    if (expanded) {
-        val provider = rememberDockAboveProvider(gapDp = 8.dp)
-        androidx.compose.ui.window.Popup(
-            popupPositionProvider = provider,
-            onDismissRequest = { expanded = false },
-            properties = PopupProperties(focusable = false),
-        ) {
-            Surface(
-                shape = CapsuleShape,
-                color = shellBg,
-                border = BorderStroke(0.5.dp, shellBorder),
-                shadowElevation = if (isLight) 6.dp else 4.dp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+/** 单个活跃胶囊：全宽单一 Surface，向上拉长，底栏锚定不跳动、无重复标题。 */
+@Composable
+private fun SingleDockCapsule(
+    kind: DockKind,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onCollapse: () -> Unit,
+    commands: List<LiveSession.RunningCommandItem>,
+    queuedItems: List<LiveSession.QueuedMessageItem>,
+    todos: List<DshCards.Todo>,
+    planMode: DshCards.PlanModeState?,
+    goal: DshCards.GoalState?,
+    palette: DockPalette,
+    isLight: Boolean,
+    shadowColor: Color,
+    onInterruptCommand: (LiveSession.RunningCommandItem) -> Unit,
+    onRecallQueuedItem: (LiveSession.QueuedMessageItem) -> Unit,
+    onRemoveQueuedItem: (String) -> Unit,
+    onSteerAllQueued: () -> Unit,
+    onExecuteSlashCommand: (String) -> Unit,
+    onFillInput: (String) -> Unit,
+) {
+    val accent = palette.accentFor(kind, todos, goal)
+    val canExpand = kind != DockKind.PROCESS || commands.size > 1
+    val effectiveExpanded = canExpand && expanded
+    val headerInteraction = remember { MutableInteractionSource() }
+
+    Surface(
+        shape = CapsuleShape,
+        color = palette.bg,
+        border = BorderStroke(0.5.dp, palette.border),
+        shadowElevation = if (isLight) 1.dp else 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // 展开明细区在头部上方：向上生长，收起反向收回。
+            DockExpandContent(expanded = effectiveExpanded, maxHeight = 236.dp) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    DockPanelBody(
+                        kind = kind,
+                        commands = commands,
+                        queuedItems = queuedItems,
+                        todos = todos,
+                        planMode = planMode,
+                        goal = goal,
+                        palette = palette,
+                        isLight = isLight,
+                        onInterruptCommand = onInterruptCommand,
+                        onRecallQueuedItem = onRecallQueuedItem,
+                        onRemoveQueuedItem = onRemoveQueuedItem,
+                        onExecuteSlashCommand = onExecuteSlashCommand,
+                        onFillInput = onFillInput,
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
+                }
+            }
+
+            // 锚定在胶囊底部的单行头部（38dp）：折叠显示预览，展开显示标题 + 收起按钮。
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(DockPillHeightDp)
+                    .then(
+                        if (canExpand) Modifier
+                            .clickable(interactionSource = headerInteraction, indication = null, onClick = onToggle)
+                            .capsulePress(headerInteraction)
+                        else Modifier
+                    )
+                    .padding(horizontal = 12.dp),
             ) {
-                Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 7.dp),
-                    ) {
-                        Text(
-                            "运行信息 · $totalKinds 项",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = primaryText,
-                            modifier = Modifier.weight(1f),
-                        )
-                        CollapsePill(onClick = { expanded = false }, tint = tint)
-                    }
-                    HorizontalDivider(thickness = 0.5.dp, color = if (isLight) Color(0xFFEFF2F7) else BorderLight)
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (hasTerminal) terminal()
-                        if (hasPlan) plan()
-                        if (hasQueue) queue()
+                if (effectiveExpanded) {
+                    Icon(dockIconFor(kind), null, tint = accent, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = dockPanelTitle(kind, commands, queuedItems, todos, planMode, goal),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.primaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TabularNumStyle,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DockHeaderTrailingAction(
+                        kind = kind,
+                        queuedItems = queuedItems,
+                        planMode = planMode,
+                        palette = palette,
+                        onSteerAllQueued = onSteerAllQueued,
+                        onExecuteSlashCommand = onExecuteSlashCommand,
+                    )
+                    CollapsePill(onClick = onCollapse, tint = palette.mutedText)
+                } else {
+                    SingleCapsuleCollapsedContent(
+                        kind = kind,
+                        accent = accent,
+                        commands = commands,
+                        queuedItems = queuedItems,
+                        todos = todos,
+                        planMode = planMode,
+                        goal = goal,
+                        palette = palette,
+                        isLight = isLight,
+                        onInterruptCommand = onInterruptCommand,
+                    )
+                    if (canExpand) {
+                        DockChevron(expanded = false, tint = palette.mutedText)
                     }
                 }
             }
@@ -404,137 +798,582 @@ private fun DockStackArea(
     }
 }
 
-/**
- * 一分为二的运行信息胶囊：左侧任务组、右侧插话/排队组。
- * 点击任一半 → [expanded] 置真，两枚胶囊以 spring「水滴融合」动效向中间收拢淡出，
- * 一枚合并胶囊从中心涨出（低阻尼回弹），随即向上弹出全部明细。
- */
 @Composable
-private fun SplitDockRow(
-    expanded: Boolean,
-    onExpand: () -> Unit,
-    taskSummary: String,
-    commSummary: String,
-    taskColor: Color,
-    commColor: Color,
-    shellBg: Color,
-    shellBorder: Color,
-    primaryText: Color,
-    tint: Color,
+private fun androidx.compose.foundation.layout.RowScope.SingleCapsuleCollapsedContent(
+    kind: DockKind,
+    accent: Color,
+    commands: List<LiveSession.RunningCommandItem>,
+    queuedItems: List<LiveSession.QueuedMessageItem>,
+    todos: List<DshCards.Todo>,
+    planMode: DshCards.PlanModeState?,
+    goal: DshCards.GoalState?,
+    palette: DockPalette,
     isLight: Boolean,
+    onInterruptCommand: (LiveSession.RunningCommandItem) -> Unit,
 ) {
-    // 水滴融合：收拢进度（展开时两半向中心收缩、合并体放大回弹）。
-    val fusion by animateFloatAsState(
-        targetValue = if (expanded) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f),
-        label = "dock-fusion",
-    )
-    val leftInteraction = remember { MutableInteractionSource() }
-    val rightInteraction = remember { MutableInteractionSource() }
-    val mergedInteraction = remember { MutableInteractionSource() }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(DockCardReservedHeightDp),
-        contentAlignment = Alignment.Center,
-    ) {
-        // 两枚独立胶囊（未融合态）：向两侧收拢、淡出。
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    alpha = 1f - fusion
-                    scaleX = 1f - 0.06f * fusion
-                },
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Surface(
-                shape = CapsuleShape,
-                color = shellBg,
-                border = BorderStroke(0.5.dp, shellBorder),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(DockCardReservedHeightDp)
-                    .clickable(interactionSource = leftInteraction, indication = null, onClick = onExpand)
-                    .capsulePress(leftInteraction),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                ) {
-                    Icon(Icons.Filled.Checklist, null, tint = taskColor, modifier = Modifier.size(15.dp))
+    when (kind) {
+        DockKind.PROCESS -> {
+            val front = commands.first()
+            Icon(Icons.Filled.Terminal, null, tint = accent, modifier = Modifier.size(15.dp))
+            if (commands.size > 1) {
+                Surface(shape = CapsuleShape, color = accent.copy(alpha = if (isLight) 0.12f else 0.18f)) {
                     Text(
-                        taskSummary,
-                        fontSize = 11.5.sp,
-                        color = primaryText,
+                        "${commands.size} 项进程",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        style = TabularNumStyle,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
             }
-            Surface(
-                shape = CapsuleShape,
-                color = shellBg,
-                border = BorderStroke(0.5.dp, shellBorder),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(DockCardReservedHeightDp)
-                    .clickable(interactionSource = rightInteraction, indication = null, onClick = onExpand)
-                    .capsulePress(rightInteraction),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                ) {
-                    Icon(Icons.Filled.Queue, null, tint = commColor, modifier = Modifier.size(15.dp))
+            Text(
+                text = front.label,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = palette.primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            InterruptCommandPill(
+                stopping = front.stopping,
+                isLight = isLight,
+                onClick = { onInterruptCommand(front) },
+            )
+        }
+        DockKind.QUEUE -> {
+            val front = queuedItems.first()
+            val (badgeLabel, badgeColor) = queueBadgeMeta(front.placement)
+            Surface(shape = CapsuleShape, color = badgeColor.copy(alpha = if (isLight) 0.13f else 0.18f)) {
+                Text(
+                    badgeLabel,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = badgeColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+            Text(
+                text = formatQueuedItemSummary(front),
+                fontSize = 12.5.sp,
+                color = palette.primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (queuedItems.size > 1) {
+                Surface(shape = CapsuleShape, color = accent.copy(alpha = if (isLight) 0.12f else 0.18f)) {
                     Text(
-                        commSummary,
-                        fontSize = 11.5.sp,
-                        color = primaryText,
+                        "×${queuedItems.size}",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        style = TabularNumStyle,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
         }
-        // 融合后的合并胶囊：从中心涨出（低阻尼回弹 = 水滴融合手感）。
-        if (fusion > 0f) {
-            val mergeScale = 0.82f + 0.18f * fusion
+        DockKind.PLAN -> {
+            val doneCount = todos.count { it.completed }
+            val activeTodo = todos.firstOrNull { it.inProgress } ?: todos.firstOrNull { !it.completed }
+            Icon(Icons.Filled.Checklist, null, tint = accent, modifier = Modifier.size(15.dp))
+            Text(
+                text = if (todos.isNotEmpty()) "计划 $doneCount/${todos.size}" else "计划模式",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.primaryText,
+                style = TabularNumStyle,
+                maxLines = 1,
+            )
+            val preview = activeTodo?.content ?: planMode?.summary.orEmpty()
+            if (preview.isNotBlank()) {
+                Text(
+                    text = preview,
+                    fontSize = 12.sp,
+                    color = palette.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+        }
+        DockKind.GOAL -> {
+            val g = goal ?: return
+            Icon(Icons.Filled.Flag, null, tint = accent, modifier = Modifier.size(15.dp))
+            Surface(shape = CapsuleShape, color = accent.copy(alpha = if (isLight) 0.12f else 0.18f)) {
+                Text(
+                    text = if (g.isActive) "目标" else g.statusLabel(),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+            Text(
+                text = g.objective,
+                fontSize = 12.5.sp,
+                color = palette.primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+/** 展开面板标题栏右侧的小动作按钮（全部插话 / 退出计划）。 */
+@Composable
+private fun DockHeaderTrailingAction(
+    kind: DockKind,
+    queuedItems: List<LiveSession.QueuedMessageItem>,
+    planMode: DshCards.PlanModeState?,
+    palette: DockPalette,
+    onSteerAllQueued: () -> Unit,
+    onExecuteSlashCommand: (String) -> Unit,
+) {
+    when {
+        kind == DockKind.QUEUE && queuedItems.count { it.placement == "queued" } > 1 -> {
+            val interaction = remember { MutableInteractionSource() }
             Surface(
                 shape = CapsuleShape,
-                color = shellBg,
-                border = BorderStroke(0.5.dp, shellBorder),
+                color = palette.queueAccent.copy(alpha = 0.12f),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(DockCardReservedHeightDp)
-                    .graphicsLayer {
-                        alpha = fusion
-                        scaleX = mergeScale
-                        scaleY = mergeScale
+                    .clickable(interactionSource = interaction, indication = null, onClick = onSteerAllQueued)
+                    .capsulePress(interaction, scaleDown = 0.93f),
+            ) {
+                Text(
+                    "全部插话",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.queueAccent,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+            }
+        }
+        kind == DockKind.PLAN && planMode?.active == true -> {
+            val interaction = remember { MutableInteractionSource() }
+            Surface(
+                shape = CapsuleShape,
+                color = palette.planAccent.copy(alpha = 0.12f),
+                modifier = Modifier
+                    .clickable(interactionSource = interaction, indication = null) {
+                        onExecuteSlashCommand("/plan off")
                     }
-                    .clickable(interactionSource = mergedInteraction, indication = null, onClick = onExpand),
+                    .capsulePress(interaction, scaleDown = 0.93f),
+            ) {
+                Text(
+                    "退出计划",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.planAccent,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 多胶囊分段条：2/3 枚等宽均分，4 枚横向顺滑滚动防裁切。 */
+@Composable
+private fun MultiDockPillStrip(
+    activeKinds: List<DockKind>,
+    expandedKind: DockKind?,
+    commands: List<LiveSession.RunningCommandItem>,
+    queuedItems: List<LiveSession.QueuedMessageItem>,
+    todos: List<DshCards.Todo>,
+    goal: DshCards.GoalState?,
+    palette: DockPalette,
+    isLight: Boolean,
+    onClickKind: (DockKind) -> Unit,
+) {
+    val useScroll = activeKinds.size >= 4
+    val spacing = if (activeKinds.size <= 2) 8.dp else 6.dp
+    val rowModifier = if (useScroll) {
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    Row(
+        modifier = rowModifier,
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        activeKinds.forEach { kind ->
+            val selected = expandedKind == kind
+            val accent = palette.accentFor(kind, todos, goal)
+            val label = dockChipLabel(kind, activeKinds.size, commands, queuedItems, todos, goal)
+            val interaction = remember { MutableInteractionSource() }
+            val bg by animateColorAsState(
+                targetValue = if (selected) accent.copy(alpha = if (isLight) 0.11f else 0.18f) else palette.bg,
+                animationSpec = tween(180),
+                label = "dock-pill-bg",
+            )
+            val borderColor by animateColorAsState(
+                targetValue = if (selected) accent.copy(alpha = 0.50f) else palette.border,
+                animationSpec = tween(180),
+                label = "dock-pill-border",
+            )
+            Surface(
+                shape = CapsuleShape,
+                color = bg,
+                border = BorderStroke(if (selected) 1.dp else 0.5.dp, borderColor),
+                shadowElevation = if (isLight && !selected) 1.dp else 0.dp,
+                modifier = Modifier
+                    .then(if (useScroll) Modifier else Modifier.weight(1f))
+                    .height(DockPillHeightDp)
+                    .clickable(interactionSource = interaction, indication = null) { onClickKind(kind) }
+                    .capsulePress(interaction, scaleDown = 0.96f),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = if (activeKinds.size <= 2) 12.dp else 9.dp),
                 ) {
-                    Icon(Icons.Filled.AutoAwesome, null, tint = commColor, modifier = Modifier.size(16.dp))
-                    Text(
-                        "运行信息",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = primaryText,
-                        modifier = Modifier.weight(1f),
+                    Icon(
+                        imageVector = dockIconFor(kind),
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(14.dp),
                     )
-                    Icon(Icons.Filled.KeyboardArrowUp, "展开", tint = tint, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = label,
+                        fontSize = if (activeKinds.size <= 2) 12.sp else 11.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) accent else palette.primaryText,
+                        style = TabularNumStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (activeKinds.size <= 2) {
+                        Spacer(Modifier.width(4.dp))
+                        DockChevron(
+                            expanded = selected,
+                            tint = if (selected) accent else palette.mutedText,
+                            size = 15.dp,
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+/** 4 类胶囊共用的展开内容主体（单胶囊与多胶囊完全复用同一套渲染）。 */
+@Composable
+private fun DockPanelBody(
+    kind: DockKind,
+    commands: List<LiveSession.RunningCommandItem>,
+    queuedItems: List<LiveSession.QueuedMessageItem>,
+    todos: List<DshCards.Todo>,
+    planMode: DshCards.PlanModeState?,
+    goal: DshCards.GoalState?,
+    palette: DockPalette,
+    isLight: Boolean,
+    onInterruptCommand: (LiveSession.RunningCommandItem) -> Unit,
+    onRecallQueuedItem: (LiveSession.QueuedMessageItem) -> Unit,
+    onRemoveQueuedItem: (String) -> Unit,
+    onExecuteSlashCommand: (String) -> Unit,
+    onFillInput: (String) -> Unit,
+) {
+    when (kind) {
+        DockKind.PROCESS -> {
+            commands.forEachIndexed { idx, cmd ->
+                if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = cmd.label,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.primaryText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    InterruptCommandPill(
+                        stopping = cmd.stopping,
+                        isLight = isLight,
+                        onClick = { onInterruptCommand(cmd) },
+                    )
+                }
+            }
+        }
+        DockKind.QUEUE -> {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                queuedItems.forEach { item ->
+                    val (bLabel, bColor) = queueBadgeMeta(item.placement)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.rowBg,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        ) {
+                            Surface(
+                                shape = CapsuleShape,
+                                color = bColor.copy(alpha = if (isLight) 0.14f else 0.18f),
+                            ) {
+                                Text(
+                                    bLabel,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = bColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = formatQueuedItemSummary(item),
+                                fontSize = 12.5.sp,
+                                color = palette.primaryText,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (item.placement == "queued") {
+                                Spacer(Modifier.width(4.dp))
+                                if (item.editable) {
+                                    val editInteraction = remember { MutableInteractionSource() }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .clickable(
+                                                interactionSource = editInteraction,
+                                                indication = null,
+                                                onClick = { onRecallQueuedItem(item) },
+                                            )
+                                            .capsulePress(editInteraction, scaleDown = 0.88f),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Edit,
+                                            contentDescription = "编辑（撤回到输入框）",
+                                            tint = palette.mutedText,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(2.dp))
+                                }
+                                val removeInteraction = remember { MutableInteractionSource() }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = removeInteraction,
+                                            indication = null,
+                                            onClick = { onRemoveQueuedItem(item.id) },
+                                        )
+                                        .capsulePress(removeInteraction, scaleDown = 0.88f),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "移除",
+                                        tint = palette.danger,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        DockKind.PLAN -> {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
+            ) {
+                if (planMode?.active == true) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.planAccent.copy(alpha = if (isLight) 0.08f else 0.14f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = "当前处于计划模式 · ${planMode.statusLabel()}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.planAccent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "退出",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.planAccent,
+                                modifier = Modifier
+                                    .clip(CapsuleShape)
+                                    .clickable { onExecuteSlashCommand("/plan off") }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                todos.forEach { todo ->
+                    val isDone = todo.completed
+                    val isInProgress = todo.inProgress
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        when {
+                            isDone -> Icon(
+                                Icons.Filled.CheckCircle,
+                                "已完成",
+                                tint = palette.doneAccent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            isInProgress -> CircularProgressIndicator(
+                                strokeWidth = 1.6.dp,
+                                color = palette.planAccent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            else -> Icon(
+                                Icons.Filled.RadioButtonUnchecked,
+                                "待办",
+                                tint = palette.mutedText,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Text(
+                            text = todo.content,
+                            fontSize = 12.5.sp,
+                            color = if (isDone) palette.mutedText else palette.primaryText,
+                            textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+        DockKind.GOAL -> {
+            val g = goal ?: return
+            val accent = palette.accentFor(DockKind.GOAL, todos, goal)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = g.objective,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = palette.primaryText,
+                )
+                val metaParts = buildList {
+                    add(g.statusLabel())
+                    if (g.iteration != null) {
+                        add(if (g.maxIterations != null) "第 ${g.iteration}/${g.maxIterations} 轮" else "第 ${g.iteration} 轮")
+                    }
+                    if (g.progress.isNotBlank()) add(g.progress)
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        text = metaParts.joinToString(" · "),
+                        fontSize = 11.5.sp,
+                        color = palette.mutedText,
+                        style = TabularNumStyle,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (g.isActive) {
+                        GoalActionPill(
+                            label = "暂停",
+                            icon = Icons.Filled.Pause,
+                            tint = palette.mutedText,
+                            bg = palette.rowBg,
+                            onClick = { onExecuteSlashCommand("/goal pause") },
+                        )
+                    } else if (g.isPaused) {
+                        GoalActionPill(
+                            label = "恢复",
+                            icon = Icons.Filled.PlayArrow,
+                            tint = accent,
+                            bg = accent.copy(alpha = if (isLight) 0.12f else 0.18f),
+                            onClick = { onExecuteSlashCommand("/goal resume") },
+                        )
+                    }
+                    GoalActionPill(
+                        label = "编辑",
+                        icon = Icons.Filled.Edit,
+                        tint = palette.primaryText,
+                        bg = palette.rowBg,
+                        onClick = { onFillInput("/goal edit ${g.objective}") },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    GoalActionPill(
+                        label = "清除",
+                        icon = Icons.Filled.Close,
+                        tint = palette.danger,
+                        bg = palette.danger.copy(alpha = if (isLight) 0.08f else 0.14f),
+                        onClick = { onExecuteSlashCommand("/goal clear") },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoalActionPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    bg: Color,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
+        shape = CapsuleShape,
+        color = bg,
+        modifier = Modifier
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .capsulePress(interaction, scaleDown = 0.94f),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
+            Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = tint, maxLines = 1)
         }
     }
 }
@@ -581,27 +1420,6 @@ private fun rememberSendMenuProvider(gapDp: androidx.compose.ui.unit.Dp): PopupP
                     + shadowBottomPx - popupContentSize.height).coerceAtLeast(0)
                 return IntOffset(x, y)
             }
-        }
-    }
-}
-
-/** 向上锚定弹层定位器：面板底边贴在锚点上方 [gapDp]。 */
-@Composable
-private fun rememberDockAboveProvider(gapDp: androidx.compose.ui.unit.Dp): PopupPositionProvider {
-    val density = LocalDensity.current
-    val gapPx = with(density) { gapDp.roundToPx() }
-    val hPadPx = with(density) { 16.dp.roundToPx() }
-    return remember(gapPx, hPadPx) {
-        object : PopupPositionProvider {
-            override fun calculatePosition(
-                anchorBounds: IntRect,
-                windowSize: IntSize,
-                layoutDirection: LayoutDirection,
-                popupContentSize: IntSize,
-            ): IntOffset = IntOffset(
-                anchorBounds.left.coerceIn(hPadPx, (windowSize.width - popupContentSize.width - hPadPx).coerceAtLeast(hPadPx)),
-                (anchorBounds.top - gapPx - popupContentSize.height).coerceAtLeast(0),
-            )
         }
     }
 }
@@ -675,6 +1493,8 @@ internal fun ReplicaInputBar(
     onExecuteSlashCommand: (String) -> Unit = {},
     onOpenFeedback: () -> Unit = {},
     todos: List<DshCards.Todo> = emptyList(),
+    goal: DshCards.GoalState? = null,
+    planMode: DshCards.PlanModeState? = null,
     runningCommands: List<LiveSession.RunningCommandItem> = emptyList(),
     onInterruptCommand: (LiveSession.RunningCommandItem) -> Unit = {},
     ignoreIme: Boolean = false,
@@ -687,8 +1507,6 @@ internal fun ReplicaInputBar(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     var addMenuExpanded by remember { mutableStateOf(false) }
-    var editingQueueItem by remember { mutableStateOf<LiveSession.QueuedMessageItem?>(null) }
-    var editingQueueText by remember { mutableStateOf("") }
     var tfv by remember { mutableStateOf(TextFieldValue(input, TextRange(input.length))) }
     // 点附件缩略图/文件卡 → 预览弹层（图片全屏，文件给信息卡）
     var previewAttachment by remember { mutableStateOf<PendingComposerAttachment?>(null) }
@@ -858,44 +1676,6 @@ internal fun ReplicaInputBar(
     val pillTextColor = if (isLight) Color(0xFF374151) else TextWhite
     val pillIconTint = if (isLight) Color(0xFF2563EB) else LinkBlue
 
-    editingQueueItem?.let { target ->
-        AlertDialog(
-            onDismissRequest = { editingQueueItem = null },
-            containerColor = SurfaceWhite,
-            titleContentColor = TextWhite,
-            textContentColor = TextWhite,
-            title = { Text("编辑排队消息", color = TextWhite, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                OutlinedTextField(
-                    value = editingQueueText,
-                    onValueChange = { editingQueueText = it },
-                    minLines = 2,
-                    maxLines = 5,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = TextWhite,
-                        unfocusedTextColor = TextWhite,
-                        focusedBorderColor = LinkBlue,
-                        unfocusedBorderColor = BorderLight,
-                        cursorColor = LinkBlue,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = editingQueueText.trim().isNotEmpty(),
-                    onClick = {
-                        onEditQueuedItem(target.id, editingQueueText.trim())
-                        editingQueueItem = null
-                    },
-                ) { Text("保存", color = LinkBlue, fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingQueueItem = null }) { Text("取消", color = TextGray) }
-            },
-        )
-    }
-
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -975,37 +1755,33 @@ internal fun ReplicaInputBar(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 专用卡片区：折叠态一行，展开时上报实际高度 → 聊天向上让出空位。
+            // 专用状态胶囊区：进程 / 排队 / 计划 / 目标模式（内联向上展开，无 Popup）。
             DockStackArea(
-                hasTerminal = runningCommands.isNotEmpty(),
-                hasPlan = todos.isNotEmpty(),
-                hasQueue = queuedItems.isNotEmpty(),
-                terminalSummary = "${runningCommands.size} 项进程",
-                planSummary = "计划 ${todos.count { it.completed }}/${todos.size}",
-                queueSummary = "队列 ${queuedItems.size} 条",
+                runningCommands = runningCommands,
+                queuedItems = queuedItems,
+                todos = todos,
+                planMode = planMode,
+                goal = goal,
                 isLight = isLight,
+                onInterruptCommand = onInterruptCommand,
+                onRecallQueuedItem = { item ->
+                    val merged = mergeRecalledQueueText(input, item.text)
+                    onRemoveQueuedItem(item.id)
+                    tfv = TextFieldValue(merged, TextRange(merged.length))
+                    onInputChange(merged)
+                    focusRequester.requestFocus()
+                    keyboardController?.show()
+                },
+                onRemoveQueuedItem = onRemoveQueuedItem,
+                onSteerAllQueued = onSteerAllQueued,
+                onExecuteSlashCommand = onExecuteSlashCommand,
+                onFillInput = { text ->
+                    tfv = TextFieldValue(text, TextRange(text.length))
+                    onInputChange(text)
+                    focusRequester.requestFocus()
+                    keyboardController?.show()
+                },
                 onHeightChange = { dockAreaHeightPx = it },
-                terminal = {
-                    RunningCommandsDock(
-                        commands = runningCommands,
-                        isLight = isLight,
-                        onInterrupt = onInterruptCommand,
-                    )
-                },
-                plan = {
-                    TodoDockCard(todos = todos, isLight = isLight)
-                },
-                queue = {
-                    PendingQueueDock(
-                        items = queuedItems,
-                        isLight = isLight,
-                        onEditItem = { item ->
-                            editingQueueItem = item
-                            editingQueueText = item.text
-                        },
-                        onRemoveItem = onRemoveQueuedItem,
-                    )
-                },
             )
 
             Column(
@@ -2392,271 +3168,9 @@ private fun queueBadgeMeta(placement: String): Pair<String, Color> = when (place
 }
 
 /**
- * 待发送消息队列条（对齐 DSH `QueueDock`）：
- * 默认以紧凑堆叠卡片展示（多条时呈多层卡片叠放效果），点击即可展开逐条编辑、立即插话或移除。
- */
-@Composable
-private fun PendingQueueDock(
-    items: List<LiveSession.QueuedMessageItem>,
-    isLight: Boolean,
-    onEditItem: (LiveSession.QueuedMessageItem) -> Unit,
-    onRemoveItem: (String) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) expanded = false }
-
-    val cardBorder = if (isLight) Color.Black.copy(alpha = 0.08f) else BorderLight
-    val rowBg = if (isLight) Color(0xFFF5F7FA) else ChipBg
-    val frontItem = items.firstOrNull() ?: return
-    val (badgeLabel, badgeColor) = queueBadgeMeta(frontItem.placement)
-    val headerInteraction = remember { MutableInteractionSource() }
-
-    // 单一胶囊：展开内容在头部上方，展开时整枚胶囊向上拉长（不再是独立浮层）。
-    Surface(
-        shape = CapsuleShape,
-        color = SurfaceWhite,
-        border = BorderStroke(0.5.dp, cardBorder),
-        shadowElevation = if (isLight) 1.dp else 0.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // 展开区在上方：从贴头部一侧向上生长，收起反向收回，先快后慢阻尼。
-            DockExpandContent(expanded = expanded, maxHeight = 240.dp) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Filled.Queue, null, tint = LinkBlue, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "待发送队列 · ${items.size} 条",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextWhite,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    items.forEach { item ->
-                        val (bLabel, bColor) = queueBadgeMeta(item.placement)
-                        Surface(shape = RoundedCornerShape(12.dp), color = rowBg, modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
-                            ) {
-                                Surface(shape = CapsuleShape, color = bColor.copy(alpha = 0.16f)) {
-                                    Text(
-                                        bLabel,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = bColor,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                                Spacer(Modifier.width(7.dp))
-                                Text(
-                                    formatQueuedItemSummary(item),
-                                    fontSize = 12.5.sp,
-                                    color = TextWhite,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (item.placement == "queued") {
-                                    if (item.editable) {
-                                        IconButton(onClick = { onEditItem(item) }, modifier = Modifier.size(28.dp)) {
-                                            Icon(Icons.Filled.Edit, "编辑", tint = TextGray, modifier = Modifier.size(14.dp))
-                                        }
-                                    }
-                                    IconButton(onClick = { onRemoveItem(item.id) }, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Filled.Close, "移除", tint = Color(0xFFEF4444), modifier = Modifier.size(14.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            // 头部（折叠态就是这一行）：收起时在标题栏内给出明确的收起按钮。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(dockStableHeightDp(todosRowCount = 0))
-                    .padding(horizontal = 13.dp)
-                    .clickable(interactionSource = headerInteraction, indication = null) { expanded = !expanded }
-                    .capsulePress(headerInteraction),
-            ) {
-                Surface(shape = CapsuleShape, color = badgeColor.copy(alpha = 0.16f)) {
-                    Text(
-                        badgeLabel,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = badgeColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
-                Text(
-                    formatQueuedItemSummary(frontItem),
-                    fontSize = 13.sp,
-                    color = TextWhite,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (items.size > 1) {
-                    Surface(shape = CapsuleShape, color = LinkBlue.copy(alpha = 0.14f)) {
-                        Text(
-                            "共 ${items.size} 条",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = LinkBlue,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                if (expanded) {
-                    CollapsePill(onClick = { expanded = false }, tint = TextGray)
-                } else {
-                    Icon(
-                        Icons.Filled.KeyboardArrowUp,
-                        contentDescription = "展开队列",
-                        tint = TextGray,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * 终端运行胶囊：单一胶囊，折叠态固定 42dp；多条时点箭头向上拉长胶囊展示明细，
- * 标题栏内给明确「收起」。命令一出一消只淡入淡出，不改整摞高度 → 正文不上抬。
- */
-@Composable
-private fun RunningCommandsDock(
-    commands: List<LiveSession.RunningCommandItem>,
-    isLight: Boolean,
-    onInterrupt: (LiveSession.RunningCommandItem) -> Unit,
-) {
-    if (commands.isEmpty()) return
-    var expanded by remember { mutableStateOf(false) }
-    LaunchedEffect(commands.isEmpty()) { if (commands.isEmpty()) expanded = false }
-
-    val bg = if (isLight) Color(0xFFFDFEFE) else SurfaceWhite
-    val border = if (isLight) Color(0xFFE2E8F0) else BorderLight
-    val primaryText = if (isLight) Color(0xFF1F2937) else Color(0xFFE5E7EB)
-    val mutedText = if (isLight) Color(0xFF6B7280) else Color(0xFF9CA3AF)
-    val dividerColor = if (isLight) Color(0xFFEFF2F7) else BorderLight
-    val terminalCount = commands.size
-    val front = commands.first()
-    val rowInteraction = remember { MutableInteractionSource() }
-
-    Surface(
-        shape = CapsuleShape,
-        color = bg,
-        border = BorderStroke(0.5.dp, border),
-        shadowElevation = if (isLight) 1.dp else 0.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // 展开区在头部上方：向上拉长，先快后慢阻尼。
-            DockExpandContent(expanded = terminalCount > 1 && expanded, maxHeight = 200.dp) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Icon(Icons.Filled.Terminal, null, tint = mutedText, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "运行中 · $terminalCount 项",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = primaryText,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-                    commands.forEachIndexed { idx, cmd ->
-                        if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                cmd.label,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = primaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            InterruptCommandPill(
-                                stopping = cmd.stopping,
-                                isLight = isLight,
-                                onClick = { onInterrupt(cmd) },
-                            )
-                        }
-                    }
-                }
-            }
-            // 头部：折叠态就是这一行（固定 42dp）；多条时可点展开/收起。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(DockCardSlotHeightDp)
-                    .padding(horizontal = 12.dp)
-                    .then(
-                        if (terminalCount > 1) Modifier.clickable(
-                            interactionSource = rowInteraction,
-                            indication = null,
-                        ) { expanded = !expanded } else Modifier
-                    )
-                    .then(if (terminalCount > 1) Modifier.capsulePress(rowInteraction) else Modifier),
-            ) {
-                Icon(Icons.Filled.Terminal, null, tint = mutedText, modifier = Modifier.size(14.dp))
-                Text(
-                    if (terminalCount == 1) front.label else "$terminalCount tasks running · ${front.label}",
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = primaryText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                InterruptCommandPill(
-                    stopping = front.stopping,
-                    isLight = isLight,
-                    onClick = { onInterrupt(front) },
-                )
-                if (terminalCount > 1) {
-                    if (expanded) {
-                        CollapsePill(onClick = { expanded = false }, tint = mutedText)
-                    } else {
-                        Icon(Icons.Filled.KeyboardArrowUp, "展开", tint = mutedText, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
  * 终端任务的停止按钮：圆框 + 黑灰配色，只留 Stop 图标（不要红色、不要"中断"文字）。
  * stopping 态降低对比度并禁用点击，按下仍有干脆的 spring 按压反馈。
+ * 外层热区扩至 30dp（视觉圆环 22dp），避免误触整行展开/收起。
  */
 @Composable
 private fun InterruptCommandPill(
@@ -2671,9 +3185,7 @@ private fun InterruptCommandPill(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(22.dp)
-            .graphicsLayer { this.alpha = alpha }
-            .border(1.dp, borderColor, CircleShape)
+            .size(30.dp)
             .clip(CircleShape)
             .clickable(
                 interactionSource = rowInteraction,
@@ -2681,166 +3193,21 @@ private fun InterruptCommandPill(
                 enabled = !stopping,
                 onClick = onClick,
             )
-            // 圆框按钮：按下缩小更明显（0.88）+ 高刚度 spring，干脆利落。
             .capsulePress(rowInteraction, scaleDown = 0.88f),
     ) {
-        Icon(
-            imageVector = Icons.Filled.Stop,
-            contentDescription = "停止",
-            tint = iconTint,
-            modifier = Modifier.size(10.dp),
-        )
-    }
-}
-
-/**
- * 任务计划胶囊：单一胶囊，头部固定 44dp；点箭头向上拉长胶囊铺全部计划项，
- * 标题栏内给明确「收起」。展开区向上生长，先快后慢阻尼。
- */
-@Composable
-private fun TodoDockCard(
-    todos: List<DshCards.Todo>,
-    isLight: Boolean,
-) {
-    if (todos.isEmpty()) return
-    var expanded by remember { mutableStateOf(false) }
-
-    val doneCount = remember(todos) { todos.count { it.status == "completed" } }
-    val activeTodo = remember(todos) {
-        todos.firstOrNull { it.status == "in_progress" }
-            ?: todos.firstOrNull { it.status != "completed" }
-    }
-    val bg = if (isLight) Color(0xFFFDFEFE) else SurfaceWhite
-    val border = if (isLight) Color(0xFFE2E8F0) else BorderLight
-    val primaryText = if (isLight) Color(0xFF1F2937) else Color(0xFFE5E7EB)
-    val mutedText = if (isLight) Color(0xFF6B7280) else Color(0xFF9CA3AF)
-    val dividerColor = if (isLight) Color(0xFFEFF2F7) else BorderLight
-    val doneGreen = Color(0xFF16A34A)
-    val activeBlue = Color(0xFF3B82F6)
-    val rowInteraction = remember { MutableInteractionSource() }
-
-    Surface(
-        shape = CapsuleShape,
-        color = bg,
-        border = BorderStroke(0.5.dp, border),
-        shadowElevation = if (isLight) 1.dp else 0.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // 展开区在上方。
-            DockExpandContent(expanded = expanded, maxHeight = 200.dp) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 6.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.Checklist,
-                            null,
-                            tint = if (doneCount == todos.size) doneGreen else activeBlue,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "任务计划 ($doneCount/${todos.size})",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = primaryText,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 8.dp),
-                    ) {
-                        todos.forEach { todo ->
-                            val isDone = todo.status == "completed"
-                            val isInProgress = todo.status == "in_progress"
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                when {
-                                    isDone -> Icon(
-                                        Icons.Filled.CheckCircle,
-                                        "已完成",
-                                        tint = doneGreen,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    isInProgress -> CircularProgressIndicator(
-                                        strokeWidth = 1.6.dp,
-                                        color = activeBlue,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    else -> Icon(
-                                        Icons.Filled.RadioButtonUnchecked,
-                                        "待办",
-                                        tint = mutedText,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
-                                Text(
-                                    todo.content,
-                                    fontSize = 12.5.sp,
-                                    color = if (isDone) mutedText else primaryText,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            // 头部：固定 44dp；折叠态就是这一行。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(dockStableHeightDp(todosRowCount = 1))
-                    .padding(horizontal = 13.dp)
-                    .clickable(interactionSource = rowInteraction, indication = null) { expanded = !expanded }
-                    .capsulePress(rowInteraction),
-            ) {
-                Icon(
-                    Icons.Filled.Checklist,
-                    null,
-                    tint = if (doneCount == todos.size) doneGreen else activeBlue,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    "任务计划 ($doneCount/${todos.size})",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = primaryText,
-                    maxLines = 1,
-                )
-                if (!expanded && activeTodo != null) {
-                    Text(
-                        activeTodo.content,
-                        fontSize = 12.sp,
-                        color = mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-                if (expanded) {
-                    CollapsePill(onClick = { expanded = false }, tint = mutedText)
-                } else {
-                    Icon(
-                        Icons.Filled.KeyboardArrowUp,
-                        "展开",
-                        tint = mutedText,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(22.dp)
+                .graphicsLayer { this.alpha = alpha }
+                .border(1.dp, borderColor, CircleShape),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Stop,
+                contentDescription = "停止",
+                tint = iconTint,
+                modifier = Modifier.size(10.dp),
+            )
         }
     }
 }

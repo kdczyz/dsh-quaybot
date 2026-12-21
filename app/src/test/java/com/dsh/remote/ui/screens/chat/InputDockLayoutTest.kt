@@ -96,4 +96,47 @@ class InputDockLayoutTest {
             prev = r
         }
     }
+
+    // ---- 四类胶囊状态机与排队撤回 ----
+
+    @Test
+    fun activeDockKindsFollowPriorityOrder() {
+        assertEquals(emptyList<DockKind>(), resolveActiveDockKinds(false, false, false, false))
+        assertEquals(listOf(DockKind.PLAN), resolveActiveDockKinds(false, false, true, false))
+        assertEquals(
+            listOf(DockKind.PROCESS, DockKind.QUEUE, DockKind.PLAN, DockKind.GOAL),
+            resolveActiveDockKinds(true, true, true, true),
+        )
+    }
+
+    @Test
+    fun expandedDockTogglesAndSwitchesCleanly() {
+        val active = listOf(DockKind.PROCESS, DockKind.QUEUE, DockKind.PLAN)
+        // 折叠态点击 → 展开对应项
+        assertEquals(DockKind.PROCESS, resolveNextExpandedDock(null, DockKind.PROCESS, active))
+        // 点击已展开项 → 收起
+        assertEquals(null, resolveNextExpandedDock(DockKind.PROCESS, DockKind.PROCESS, active))
+        // 展开中点击其他项 → 平滑切换到该项
+        assertEquals(DockKind.QUEUE, resolveNextExpandedDock(DockKind.PROCESS, DockKind.QUEUE, active))
+        // 点击非活跃项 → 收起
+        assertEquals(null, resolveNextExpandedDock(DockKind.PROCESS, DockKind.GOAL, active))
+    }
+
+    @Test
+    fun pruneExpandedDockOnlyCollapsesWhenExpandedKindDisappears() {
+        // 正在看 QUEUE，PROCESS 结束 → 仍保留 QUEUE 展开，不误关
+        assertEquals(DockKind.QUEUE, pruneExpandedDock(DockKind.QUEUE, listOf(DockKind.QUEUE)))
+        // 正在看 PROCESS，PROCESS 结束 → 自动收起
+        assertEquals(null, pruneExpandedDock(DockKind.PROCESS, listOf(DockKind.QUEUE, DockKind.PLAN)))
+        // 已折叠保持折叠
+        assertEquals(null, pruneExpandedDock(null, listOf(DockKind.GOAL)))
+    }
+
+    @Test
+    fun mergeRecalledQueueTextPreservesExistingDraft() {
+        assertEquals("重新编辑的内容", mergeRecalledQueueText("", "重新编辑的内容"))
+        assertEquals("重新编辑的内容", mergeRecalledQueueText("   ", "  重新编辑的内容  "))
+        assertEquals("现有草稿\n撤回的内容", mergeRecalledQueueText("现有草稿  ", "撤回的内容"))
+        assertEquals("现有草稿", mergeRecalledQueueText("现有草稿", "   "))
+    }
 }

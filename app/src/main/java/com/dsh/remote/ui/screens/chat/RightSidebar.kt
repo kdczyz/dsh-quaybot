@@ -577,8 +577,8 @@ internal fun ReplicaRightSidebar(
         if (!sidebarPresence.rightVisible) {
             androidx.compose.runtime.snapshotFlow { sidebarPresence.rightVisible }.first { it }
         }
-        if (sidebarMotion.moving && ledger.records.isNotEmpty()) {
-            // 拖动期间冻结轨迹重建；松手后继续本次计算（不靠重组重启 effect）
+        if (sidebarMotion.moving) {
+            // 拖动/落位动画期间冻结轨迹重建（含首次打开）；动画结束后立即计算（不靠重组重启 effect）
             androidx.compose.runtime.snapshotFlow { sidebarMotion.moving }
                 .first { !it }
         }

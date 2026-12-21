@@ -973,6 +973,16 @@ class LiveSession(
     private val _todosFlow = MutableStateFlow<List<DshCards.Todo>>(emptyList())
     val todosFlow: StateFlow<List<DshCards.Todo>> = _todosFlow
 
+    /** 长期目标状态（`goal` 投影、`/goal` 指令回执或 `contextKind == "goal"` 注入兜底）。 */
+    private val _goalFlow = MutableStateFlow<DshCards.GoalState?>(null)
+    val goalFlow: StateFlow<DshCards.GoalState?> = _goalFlow
+
+    /** 计划模式状态（`plan` 投影）。 */
+    private val _planModeFlow = MutableStateFlow<DshCards.PlanModeState?>(null)
+    val planModeFlow: StateFlow<DshCards.PlanModeState?> = _planModeFlow
+
+    @Volatile private var hasServerGoalProjection: Boolean = false
+
     /** 正在执行的外部子进程项（严格对齐 DSH `job/list` 后台作业与前台正在运行的 Shell 命令）。 */
     data class RunningCommandItem(
         val id: String,
@@ -1265,6 +1275,18 @@ class LiveSession(
         }
         if (!partial || values.containsKey("todos")) {
             _todosFlow.value = DshCards.parseTodos(values["todos"])
+        }
+        if (!partial || values.containsKey("goal")) {
+            if (values.containsKey("goal")) {
+                hasServerGoalProjection = true
+                _goalFlow.value = DshCards.parseGoal(values["goal"])
+            } else if (!partial && !hasServerGoalProjection) {
+                // 服务端投影未包含 goal 字段时，保留指令回执/上下文注入同步出的状态
+                hydrateGoalFromTranscriptIfAbsent()
+            }
+        }
+        if (!partial || values.containsKey("plan")) {
+            _planModeFlow.value = DshCards.parsePlanMode(values["plan"])
         }
         if (!partial || values.containsKey("inbox")) {
             val inboxObj = values["inbox"] as? JsonObject
@@ -2648,6 +2670,10 @@ class LiveSession(
                         _permissionFlow.value = memSnap.permission
                         projectedCards = memSnap.cards
                         _todosFlow.value = memSnap.todos
+                        hasServerGoalProjection = false
+                        _goalFlow.value = null
+                        _planModeFlow.value = null
+                        hydrateGoalFromTranscriptIfAbsent()
                         rebuildUnresolvedToolCardsFromTranscript()
                         _itemsFlow.value = mergedItems()
                         true
@@ -2659,6 +2685,10 @@ class LiveSession(
                         _permissionFlow.value = null
                         projectedCards = diskEntry.cards
                         _todosFlow.value = diskEntry.todos
+                        hasServerGoalProjection = false
+                        _goalFlow.value = null
+                        _planModeFlow.value = null
+                        hydrateGoalFromTranscriptIfAbsent()
                         rebuildUnresolvedToolCardsFromTranscript()
                         _itemsFlow.value = mergedItems()
                         true
@@ -2669,6 +2699,9 @@ class LiveSession(
                         _permissionFlow.value = null
                         _cardsFlow.value = mergeCards()
                         _todosFlow.value = emptyList()
+                        hasServerGoalProjection = false
+                        _goalFlow.value = null
+                        _planModeFlow.value = null
                         _itemsFlow.value = emptyList()
                         false
                     }
@@ -2804,6 +2837,9 @@ class LiveSession(
                 publishApprovals()
                 _cardsFlow.value = mergeCards()
                 _todosFlow.value = emptyList()
+                hasServerGoalProjection = false
+                _goalFlow.value = null
+                _planModeFlow.value = null
                 _deliverablesFlow.value = emptyMap()
                 _changesSummaryFlow.value = emptyMap()
                 pendingSummarySeqs.clear()
@@ -2907,6 +2943,9 @@ class LiveSession(
         _permissionFlow.value = null
         _cardsFlow.value = emptyList()
         _todosFlow.value = emptyList()
+        hasServerGoalProjection = false
+        _goalFlow.value = null
+        _planModeFlow.value = null
         _approvalsFlow.value = emptyList()
         _deliverablesFlow.value = emptyMap()
         _changesSummaryFlow.value = emptyMap()
@@ -6288,8 +6327,28 @@ class LiveSession(
             if (outcome.kind == "error") {
                 throw CommandRejected(outcome.text.ifBlank { "指令执行失败" })
             }
+            when (val goalUpdate = DshCards.parseGoalFromCommandResult(line, outcome.text, _goalFlow.value)) {
+                is DshCards.GoalCommandUpdate.Set -> _goalFlow.value = goalUpdate.goal
+                is DshCards.GoalCommandUpdate.Cleared -> _goalFlow.value = null
+                is DshCards.GoalCommandUpdate.NoChange -> Unit
+            }
+            val cmdHead = line.trim().split(Regex("\\s+"), limit = 2).firstOrNull()?.lowercase().orEmpty()
+            if (cmdHead == "/plan" || cmdHead == "/计划") {
+                val arg = line.trim().split(Regex("\\s+"), limit = 2).getOrNull(1)?.trim()?.lowercase().orEmpty()
+                if (arg == "off" || outcome.text.lowercase().contains("plan mode off") || outcome.text.lowercase().contains("exited plan mode")) {
+                    _planModeFlow.value = null
+                }
+            }
             outcome.text.ifBlank { "指令已执行" }
         }
+    }
+
+    /** 若服务端未提供 `values.goal` 投影且当前目标为空，从会话轨迹最近一条 goal 上下文注入恢复。 */
+    private fun hydrateGoalFromTranscriptIfAbsent() {
+        if (_goalFlow.value != null || hasServerGoalProjection) return
+        val goalItem = transcript.items().lastOrNull { it.contextKind == "goal" } ?: return
+        val parsed = DshCards.parseGoalFromContextText(goalItem.contextDetail.ifBlank { goalItem.text })
+        if (parsed != null) _goalFlow.value = parsed
     }
 
     /** 提交当前会话反馈（`sessionFeedback/record`，不支持时降级走 `/feedback`）。 */

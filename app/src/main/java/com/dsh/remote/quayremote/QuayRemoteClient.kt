@@ -1,6 +1,7 @@
 package com.dsh.remote.quayremote
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -115,11 +116,17 @@ class QuayRemoteClient(
      */
     suspend fun fetchTicket(sessionCookie: String, hostId: String): QuayRemoteModels.TicketResult = withContext(Dispatchers.IO) {
         val token = QuayRemoteModels.parseSessionCookie(sessionCookie)
-            ?: return@withContext QuayRemoteModels.TicketResult(false, "", "会话已过期，请重新登录")
+            ?: return@withContext QuayRemoteModels.TicketResult(
+                false,
+                "",
+                "账号登录已过期，请重新登录",
+                code = "account_session_required",
+                httpStatus = 401,
+            )
         val url = "${QuayRemoteModels.normalizeBaseUrl(baseUrl)}/api/auth/app-ticket?hostId=${
             java.net.URLEncoder.encode(hostId, "UTF-8")
         }"
-        runCatching {
+        try {
             val req = Request.Builder()
                 .url(url)
                 .header("Cookie", sessionCookie)
@@ -129,25 +136,33 @@ class QuayRemoteClient(
                 .build()
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                val parsed = QuayRemoteModels.parseTicketResponse(body)
+                val parsed = QuayRemoteModels.parseTicketResponse(body, resp.code)
                 if (!resp.isSuccessful && !parsed.ok) {
-                    // 会话过期 / 无权限：把 HTTP 语义翻成可被上层识别的"登录过期"文案，
-                    // 否则过期会话拿不到票时只剩 "account_session_required" 之类，
-                    // 上层关键词匹配不到就既换不到票、也不弹登录框，卡死在"凭证过期"。
-                    return@use if (resp.code == 401 || resp.code == 403) {
-                        val detail = parsed.error.orEmpty()
-                        QuayRemoteModels.TicketResult(
-                            false, "",
-                            if (detail.isNotBlank()) "登录会话已过期，请重新登录（$detail）" else "登录会话已过期，请重新登录",
-                        )
-                    } else {
-                        QuayRemoteModels.TicketResult(false, "", parsed.error ?: "HTTP ${resp.code}")
+                    // 只有明确的会话失效才翻译成“登录已过期”；403 权限/风控、5xx、网关错误保留原始语义，
+                    // 由上层按 code/httpStatus 判定是否真的需要重新登录。
+                    val code = parsed.code.lowercase()
+                    val friendly = when {
+                        code == "account_session_required" || (resp.code == 401 && code.isBlank()) ->
+                            "账号登录已过期，请重新登录"
+                        !parsed.error.isNullOrBlank() &&
+                            parsed.error != "响应格式错误" &&
+                            parsed.error != "响应为空" -> parsed.error!!
+                        else -> "请求失败（HTTP ${resp.code}）"
                     }
+                    parsed.copy(error = friendly, httpStatus = resp.code)
+                } else {
+                    parsed.copy(httpStatus = resp.code)
                 }
-                parsed
             }
-        }.getOrElse { e ->
-            QuayRemoteModels.TicketResult(false, "", e.message ?: "网络请求失败")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            QuayRemoteModels.TicketResult(
+                false,
+                "",
+                "票据请求失败：${e.message ?: "网络异常"}",
+                httpStatus = 0,
+            )
         }
     }
 

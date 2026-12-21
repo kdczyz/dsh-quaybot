@@ -126,6 +126,18 @@ fun QuayRemoteLoginDialog(
         noticeTone = tone
     }
 
+    /** 只有明确的账号会话失效才清本地会话并让弹窗直接显示登录表单。 */
+    fun clearLocalSessionForRelogin() {
+        loggedIn = false
+        sessionCookie = ""
+        hosts = emptyList()
+        ticketingHost = ""
+        accountStore.clear()
+        setNotice("账号登录已过期，请重新登录", NoticeTone.ERROR)
+        vm?.refreshQuayAccountSession()
+        onSessionChanged()
+    }
+
     fun switchMode(next: AuthMode) {
         mode = next
         changingPassword = false
@@ -154,6 +166,10 @@ fun QuayRemoteLoginDialog(
             setNotice("")
             onSelectDevice(target, result.ticket)
             return true
+        }
+        if (QuayRemoteModels.isAccountSessionExpired(result)) {
+            clearLocalSessionForRelogin()
+            return false
         }
         setNotice(result.error ?: "获取免密票据失败", NoticeTone.ERROR)
         return false
@@ -274,6 +290,21 @@ fun QuayRemoteLoginDialog(
         // 深链带回的 GitHub 票据优先于旧会话自动刷新，避免两路请求互相覆盖登录状态。
         if (saved.isLoggedIn && vm?.pendingGithubTicket.isNullOrBlank()) {
             loadHosts(saved.sessionCookie)
+        }
+    }
+
+    // ViewModel 判定账号会话确实过期后会清掉本地会话；这里同步收起“已登录”面板，
+    // 直接进入登录表单，用户不需要再手动点一次“退出登录”。
+    val liveAccountSession = vm?.quayAccountSession
+    LaunchedEffect(liveAccountSession?.sessionCookie, liveAccountSession?.isLoggedIn) {
+        if (liveAccountSession != null && !liveAccountSession.isLoggedIn && loggedIn) {
+            loggedIn = false
+            sessionCookie = ""
+            hosts = emptyList()
+            ticketingHost = ""
+            message = ""
+            noticeTone = NoticeTone.INFO
+            mode = AuthMode.LOGIN
         }
     }
 
@@ -665,7 +696,11 @@ fun QuayRemoteLoginDialog(
                                             setNotice("")
                                             onSelectDevice(host, result.ticket)
                                         } else {
-                                            setNotice(result.error ?: "获取免密票据失败", NoticeTone.ERROR)
+                                            if (QuayRemoteModels.isAccountSessionExpired(result)) {
+                                                clearLocalSessionForRelogin()
+                                            } else {
+                                                setNotice(result.error ?: "获取免密票据失败", NoticeTone.ERROR)
+                                            }
                                         }
                                     }
                                 },
