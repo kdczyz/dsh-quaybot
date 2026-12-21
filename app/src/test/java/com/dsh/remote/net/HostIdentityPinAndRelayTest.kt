@@ -51,6 +51,28 @@ class HostIdentityPinAndRelayTest {
         store.revoke("h0123456789abcdef", reason = "compromised")
         val afterRevoke = store.verifyOrPin("h0123456789abcdef", fingerprint = "aa11bb22", spk = "spk-1")
         assertTrue(afterRevoke is HostIdentityPinStore.PinResult.Revoked)
+        val repinRevoked = store.repin("h0123456789abcdef", fingerprint = "newfp1234", spk = "spk-new")
+        assertTrue(repinRevoked is HostIdentityPinStore.PinResult.Revoked)
+        assertFalse(store.clearPin("h0123456789abcdef"))
+
+        // 非撤销设备可通过 repin 信任新指纹，或通过 clearPin 重置
+        val first2 = store.verifyOrPin("h9999888877776666/remote1", fingerprint = "oldfp1", spk = "spk-old", kid = "k1")
+        assertTrue(first2 is HostIdentityPinStore.PinResult.Trusted)
+        val mismatch2 = store.verifyOrPin("h9999888877776666/remote1", fingerprint = "newfp2", spk = "spk-new", kid = "k2")
+        assertTrue(mismatch2 is HostIdentityPinStore.PinResult.Mismatch)
+        mismatch2 as HostIdentityPinStore.PinResult.Mismatch
+        assertEquals("oldfp1", mismatch2.pinnedFingerprint)
+        assertEquals("newfp2", mismatch2.remoteFingerprint)
+        assertEquals("spk-new", mismatch2.remoteSpk)
+
+        val repinned = store.repin("h9999888877776666/remote1", fingerprint = "newfp2", spk = "spk-new", kid = "k2")
+        assertTrue(repinned is HostIdentityPinStore.PinResult.Trusted)
+        val trustedAfterRepin = store.verifyOrPin("h9999888877776666/remote1", fingerprint = "newfp2", spk = "spk-new", kid = "k2")
+        assertTrue(trustedAfterRepin is HostIdentityPinStore.PinResult.Trusted && !trustedAfterRepin.firstUse)
+
+        assertTrue(store.clearPin("h9999888877776666/remote1"))
+        val rePinnedAfterClear = store.verifyOrPin("h9999888877776666/remote1", fingerprint = "fp3", spk = "spk-3", kid = "k3")
+        assertTrue(rePinnedAfterClear is HostIdentityPinStore.PinResult.Trusted && rePinnedAfterClear.firstUse)
     }
 
     @Test

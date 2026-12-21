@@ -37,7 +37,15 @@ class HostIdentityPinStore(private val backingFile: File? = null) {
 
     sealed class PinResult {
         data class Trusted(val firstUse: Boolean, val record: PinRecord) : PinResult()
-        data class Mismatch(val reason: String, val code: String = "PEER_IDENTITY_MISMATCH") : PinResult()
+        data class Mismatch(
+            val reason: String,
+            val code: String = "PEER_IDENTITY_MISMATCH",
+            val deviceId: String = "",
+            val pinnedFingerprint: String = "",
+            val remoteFingerprint: String = "",
+            val remoteSpk: String = "",
+            val remoteKid: String = "",
+        ) : PinResult()
         data class Revoked(val reason: String, val code: String = "DEVICE_REVOKED") : PinResult()
         data class Invalid(val reason: String, val code: String = "INVALID_IDENTITY") : PinResult()
     }
@@ -104,11 +112,23 @@ class HostIdentityPinStore(private val backingFile: File? = null) {
             }
             if (existing.fingerprint.isNotEmpty() && fp.isNotEmpty() && !constantTimeEquals(existing.fingerprint, fp)) {
                 return PinResult.Mismatch(
-                    "设备 $key 指纹突变（固定 ${existing.fingerprint.take(12)}… ≠ 远端 ${fp.take(12)}…）",
+                    reason = "设备 $key 指纹突变（固定 ${existing.fingerprint.take(12)}… ≠ 远端 ${fp.take(12)}…）",
+                    deviceId = key,
+                    pinnedFingerprint = existing.fingerprint,
+                    remoteFingerprint = fp,
+                    remoteSpk = pub,
+                    remoteKid = kid.trim(),
                 )
             }
             if (existing.spk.isNotEmpty() && pub.isNotEmpty() && !constantTimeEquals(existing.spk, pub)) {
-                return PinResult.Mismatch("设备 $key 公钥突变（拒绝静默替换身份）")
+                return PinResult.Mismatch(
+                    reason = "设备 $key 公钥突变（拒绝静默替换身份）",
+                    deviceId = key,
+                    pinnedFingerprint = existing.fingerprint,
+                    remoteFingerprint = fp,
+                    remoteSpk = pub,
+                    remoteKid = kid.trim(),
+                )
             }
             val merged = existing.copy(
                 fingerprint = existing.fingerprint.ifEmpty { fp },
@@ -120,6 +140,52 @@ class HostIdentityPinStore(private val backingFile: File? = null) {
                 saveLocked()
             }
             return PinResult.Trusted(firstUse = false, record = merged)
+        }
+    }
+
+    /**
+     * 用户确认后显式重新固定设备身份指纹/公钥（如宿主机重装或历史轮换）。
+     * 已撤销墓碑记录（revoked=true）绝不允许通过 repin 覆盖。
+     */
+    fun repin(
+        deviceId: String,
+        fingerprint: String = "",
+        spk: String = "",
+        kid: String = "",
+    ): PinResult {
+        val key = deviceId.trim().lowercase()
+        val fp = fingerprint.trim().lowercase()
+        val pub = spk.trim()
+        if (key.isEmpty()) return PinResult.Invalid("设备标识为空")
+        if (fp.isEmpty() && pub.isEmpty()) return PinResult.Invalid("缺少新的远端身份公钥或指纹")
+        synchronized(lock) {
+            val existing = records[key]
+            if (existing?.revoked == true) {
+                return PinResult.Revoked("设备 $key 已被撤销（墓碑记录），禁止重新信任")
+            }
+            val updated = PinRecord(
+                deviceId = key,
+                fingerprint = fp,
+                spk = pub,
+                kid = kid.trim(),
+                pinnedAtMs = System.currentTimeMillis(),
+            )
+            records[key] = updated
+            saveLocked()
+            return PinResult.Trusted(firstUse = false, record = updated)
+        }
+    }
+
+    /** 清除非撤销设备的固定记录，下次连接重新执行 TOFU 首次固定。 */
+    fun clearPin(deviceId: String): Boolean {
+        val key = deviceId.trim().lowercase()
+        if (key.isEmpty()) return false
+        synchronized(lock) {
+            val existing = records[key] ?: return false
+            if (existing.revoked) return false
+            records.remove(key)
+            saveLocked()
+            return true
         }
     }
 

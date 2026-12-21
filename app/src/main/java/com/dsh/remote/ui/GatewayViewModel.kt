@@ -149,6 +149,45 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     var quayAccountSession by mutableStateOf(quayAccountStore.load())
         private set
 
+    data class PinMismatchPrompt(
+        val entry: GatewayEntry,
+        val deviceId: String,
+        val pinnedFingerprint: String,
+        val remoteFingerprint: String,
+        val remoteSpk: String,
+        val remoteKid: String,
+        val accountTicket: String,
+        val reason: String,
+    )
+
+    var pinMismatchPrompt by mutableStateOf<PinMismatchPrompt?>(null)
+        private set
+
+    fun dismissPinMismatchPrompt() {
+        pinMismatchPrompt = null
+    }
+
+    fun confirmTrustNewFingerprint() {
+        val prompt = pinMismatchPrompt ?: return
+        pinMismatchPrompt = null
+        val pinStore = com.dsh.remote.net.HostIdentityPinStore.forContext(getApplication())
+        val res = pinStore.repin(
+            deviceId = prompt.deviceId,
+            fingerprint = prompt.remoteFingerprint,
+            spk = prompt.remoteSpk,
+            kid = prompt.remoteKid,
+        )
+        if (res is com.dsh.remote.net.HostIdentityPinStore.PinResult.Trusted) {
+            connectAndChat(prompt.entry, freshSession = false, accountTicket = prompt.accountTicket)
+        } else if (res is com.dsh.remote.net.HostIdentityPinStore.PinResult.Revoked) {
+            showErrorBanner("连接失败，设备已撤销")
+            actionMessage = res.reason
+        } else if (res is com.dsh.remote.net.HostIdentityPinStore.PinResult.Invalid) {
+            showErrorBanner("重置指纹失败")
+            actionMessage = res.reason
+        }
+    }
+
     /**
      * 账号下各宿主机远程网关服务的在线状态（key = hostId 小写）。
      * 数据来自 QuayRemote `/api/account/hosts` 的 online 字段，而不是本机是否连着该设备。
@@ -1618,6 +1657,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                             }
 
                             val pinStore = com.dsh.remote.net.HostIdentityPinStore.forContext(getApplication())
+                            var lastPinMismatch: com.dsh.remote.net.HostIdentityPinStore.PinResult.Mismatch? = null
                             fun buildE2e(targetUrl: String, targetAuthority: String, initialTicket: String): E2eSession =
                                 E2eSession(
                                     rawBaseUrl = targetUrl,
@@ -1633,9 +1673,18 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                             null
                                         } else {
                                             when (val res = pinStore.verifyOrPin(deviceId, fingerprint.orEmpty(), spk, kid)) {
-                                                is com.dsh.remote.net.HostIdentityPinStore.PinResult.Trusted -> null
-                                                is com.dsh.remote.net.HostIdentityPinStore.PinResult.Mismatch -> res.reason
-                                                is com.dsh.remote.net.HostIdentityPinStore.PinResult.Revoked -> res.reason
+                                                is com.dsh.remote.net.HostIdentityPinStore.PinResult.Trusted -> {
+                                                    lastPinMismatch = null
+                                                    null
+                                                }
+                                                is com.dsh.remote.net.HostIdentityPinStore.PinResult.Mismatch -> {
+                                                    lastPinMismatch = res
+                                                    res.reason
+                                                }
+                                                is com.dsh.remote.net.HostIdentityPinStore.PinResult.Revoked -> {
+                                                    lastPinMismatch = null
+                                                    res.reason
+                                                }
                                                 is com.dsh.remote.net.HostIdentityPinStore.PinResult.Invalid -> null
                                             }
                                         }
@@ -1785,6 +1834,18 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                 is E2eSession.BindResult.Failed -> {
                                     showErrorBanner("连接失败，点击重试")
                                     actionMessage = bindRes.reason
+                                    lastPinMismatch?.let { mismatch ->
+                                        pinMismatchPrompt = PinMismatchPrompt(
+                                            entry = currentEntry,
+                                            deviceId = mismatch.deviceId,
+                                            pinnedFingerprint = mismatch.pinnedFingerprint,
+                                            remoteFingerprint = mismatch.remoteFingerprint,
+                                            remoteSpk = mismatch.remoteSpk,
+                                            remoteKid = mismatch.remoteKid,
+                                            accountTicket = ticket,
+                                            reason = mismatch.reason,
+                                        )
+                                    }
                                     return@launch
                                 }
                                 is E2eSession.BindResult.Unsupported -> {

@@ -311,6 +311,37 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             onBound = { showLocalDshSetup = false },
         )
     }
+    vm.pinMismatchPrompt?.let { mismatch ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissPinMismatchPrompt() },
+            title = { Text("设备身份指纹已变化") },
+            text = {
+                Text(
+                    buildString {
+                        append("目标设备：${mismatch.entry.name.ifBlank { mismatch.deviceId }}\n")
+                        append("设备 ID：${mismatch.deviceId}\n")
+                        if (mismatch.pinnedFingerprint.isNotBlank()) {
+                            append("原固定指纹：${mismatch.pinnedFingerprint.take(16)}\n")
+                        }
+                        if (mismatch.remoteFingerprint.isNotBlank()) {
+                            append("当前远端指纹：${mismatch.remoteFingerprint.take(16)}\n")
+                        }
+                        append("\n常见于宿主机重装插件、重置身份或旧版密钥轮换。若确认是本人设备，可信任新指纹并重连。")
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.confirmTrustNewFingerprint() }) {
+                    Text("信任新指纹并重连")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissPinMismatchPrompt() }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
     if (showQuayRemote) {
         QuayRemoteLoginDialog(
             baseUrl = vm.getQuayBaseUrl(),
