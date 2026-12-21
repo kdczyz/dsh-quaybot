@@ -503,7 +503,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 com.dsh.remote.quayremote.QuayRemoteModels.DEFAULT_BASE_URL
             }
             val best = com.dsh.remote.net.EndpointSelector.selectReachableRelay(
-                candidates = com.dsh.remote.quayremote.QuayRemoteModels.ALL_BASE_URLS,
+                candidates = com.dsh.remote.net.RelayCircuitBreaker.buildCandidateList(preferredOrigin),
                 preferred = preferredOrigin,
                 totalTimeoutMs = 3_000L,
             )
@@ -1644,19 +1644,44 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
 
                             var activeE2e = buildE2e(cleanUrl, authority, ticket)
                             var bindRes = activeE2e.ensureBound()
+                            val parsedRelayForFailover = runCatching { android.net.Uri.parse(relayUrl) }.getOrNull()
+                            val relayOriginForFailover = if (parsedRelayForFailover != null &&
+                                !parsedRelayForFailover.scheme.isNullOrBlank() &&
+                                !parsedRelayForFailover.host.isNullOrBlank()
+                            ) {
+                                val portPart = if (parsedRelayForFailover.port > 0) ":${parsedRelayForFailover.port}" else ""
+                                "${parsedRelayForFailover.scheme}://${parsedRelayForFailover.host}$portPart"
+                            } else {
+                                com.dsh.remote.quayremote.QuayRemoteModels.DEFAULT_BASE_URL
+                            }
+                            val relayPathForFailover = parsedRelayForFailover?.encodedPath.orEmpty()
+                            val triedRelayOrigins = mutableSetOf<String>()
+                            fun originOf(raw: String): String {
+                                val u = runCatching { android.net.Uri.parse(raw) }.getOrNull() ?: return ""
+                                if (u.scheme.isNullOrBlank() || u.host.isNullOrBlank()) return ""
+                                val portPart = if (u.port > 0) ":${u.port}" else ""
+                                return "${u.scheme}://${u.host}$portPart".trimEnd('/')
+                            }
+                            fun isPinSecurityFailure(reason: String): Boolean {
+                                val r = reason.lowercase()
+                                return r.contains("指纹") || r.contains("中间人") || r.contains("撤销") ||
+                                    r.contains("fingerprint") || r.contains("revoked") || r.contains("mismatch")
+                            }
+                            if (routeSelection.route == com.dsh.remote.net.EndpointSelector.Route.RELAY) {
+                                originOf(cleanUrl).takeIf { it.isNotBlank() }?.let { triedRelayOrigins += it }
+                            }
                             if (routeSelection.route == com.dsh.remote.net.EndpointSelector.Route.LAN &&
                                 bindRes !is E2eSession.BindResult.Success &&
                                 bindRes !is E2eSession.BindResult.AuthRejected
                             ) {
                                 android.util.Log.w("DshVM", "LAN E2EE bind failed ($bindRes), falling back to multi-domain relay: $relayUrl")
                                 val relayBest = com.dsh.remote.net.EndpointSelector.selectReachableRelay(
-                                    candidates = com.dsh.remote.quayremote.QuayRemoteModels.ALL_BASE_URLS,
-                                    preferred = com.dsh.remote.quayremote.QuayRemoteModels.DEFAULT_BASE_URL,
+                                    candidates = com.dsh.remote.net.RelayCircuitBreaker.buildCandidateList(relayOriginForFailover),
+                                    preferred = relayOriginForFailover,
                                     totalTimeoutMs = 3_000L,
                                 )
-                                val parsedRelay = runCatching { android.net.Uri.parse(relayUrl) }.getOrNull()
-                                val fallbackUrl = if (parsedRelay != null && !parsedRelay.encodedPath.isNullOrBlank()) {
-                                    "${relayBest.baseUrl.trimEnd('/')}${parsedRelay.encodedPath}"
+                                val fallbackUrl = if (relayPathForFailover.isNotBlank()) {
+                                    "${relayBest.baseUrl.trimEnd('/')}$relayPathForFailover"
                                 } else {
                                     relayUrl
                                 }
@@ -1668,8 +1693,66 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                 )
                                 cleanUrl = fallbackUrl
                                 authority = gatewayAuthority(cleanUrl)
+                                originOf(cleanUrl).takeIf { it.isNotBlank() }?.let { triedRelayOrigins += it }
                                 activeE2e = buildE2e(cleanUrl, authority, ticket)
                                 bindRes = activeE2e.ensureBound()
+                            }
+                            // RELAY 路线绑定失败（非鉴权拒绝、非不支持、非指纹安全拦截）时，自动熔断当前域名并依次切换其余备用域名重试
+                            if (routeSelection.route == com.dsh.remote.net.EndpointSelector.Route.RELAY) {
+                                val relayCandidates = com.dsh.remote.net.RelayCircuitBreaker.buildCandidateList(relayOriginForFailover)
+                                if (bindRes is E2eSession.BindResult.Success) {
+                                    originOf(cleanUrl).takeIf { it.isNotBlank() }?.let {
+                                        com.dsh.remote.net.RelayCircuitBreaker.shared.recordSuccess(it)
+                                    }
+                                } else if (bindRes is E2eSession.BindResult.Failed && !isPinSecurityFailure(bindRes.reason)) {
+                                    val firstFailedOrigin = originOf(cleanUrl)
+                                    if (firstFailedOrigin.isNotBlank()) {
+                                        com.dsh.remote.net.RelayCircuitBreaker.shared.recordFailure(
+                                            firstFailedOrigin,
+                                            bindRes.reason,
+                                            immediateOpen = true,
+                                        )
+                                    }
+                                    val nextOrigins = com.dsh.remote.net.RelayCircuitBreaker.shared
+                                        .orderCandidates(relayCandidates)
+                                        .filter { it !in triedRelayOrigins }
+                                    for (candOrigin in nextOrigins) {
+                                        if (relayPathForFailover.isBlank()) break
+                                        triedRelayOrigins += candOrigin
+                                        val candUrl = "${candOrigin.trimEnd('/')}$relayPathForFailover"
+                                        val candAuthority = gatewayAuthority(candUrl)
+                                        android.util.Log.w("DshVM", "Relay E2EE bind failed on $cleanUrl (${(bindRes as? E2eSession.BindResult.Failed)?.reason}), retrying failover: $candUrl")
+                                        val candE2e = buildE2e(candUrl, candAuthority, ticket)
+                                        val candRes = candE2e.ensureBound()
+                                        if (candRes is E2eSession.BindResult.Success) {
+                                            com.dsh.remote.net.RelayCircuitBreaker.shared.recordSuccess(candOrigin)
+                                            routeSelection = routeSelection.copy(
+                                                baseUrl = candUrl,
+                                                reason = "${routeSelection.reason}+bind-failover($candOrigin)",
+                                            )
+                                            cleanUrl = candUrl
+                                            authority = candAuthority
+                                            activeE2e = candE2e
+                                            bindRes = candRes
+                                            break
+                                        }
+                                        if (candRes is E2eSession.BindResult.AuthRejected || candRes is E2eSession.BindResult.Unsupported) {
+                                            bindRes = candRes
+                                            break
+                                        }
+                                        if (candRes is E2eSession.BindResult.Failed && isPinSecurityFailure(candRes.reason)) {
+                                            bindRes = candRes
+                                            break
+                                        }
+                                        val errReason = (candRes as? E2eSession.BindResult.Failed)?.reason ?: "bind_failed"
+                                        com.dsh.remote.net.RelayCircuitBreaker.shared.recordFailure(
+                                            candOrigin,
+                                            errReason,
+                                            immediateOpen = true,
+                                        )
+                                        bindRes = candRes
+                                    }
+                                }
                             }
                             when (bindRes) {
                                 is E2eSession.BindResult.Success -> {

@@ -1,9 +1,18 @@
 package com.dsh.remote.net
 
+import com.dsh.remote.quayremote.QuayRemoteClient
 import com.dsh.remote.quayremote.QuayRemoteModels
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.SocketTimeoutException
 
 class HostIdentityPinAndRelayTest {
 
@@ -71,5 +80,112 @@ class HostIdentityPinAndRelayTest {
             turnAvailable = true,
         )
         assertEquals(listOf(EndpointSelector.TransportTier.RELAY), relayOnly.tiers)
+    }
+
+    @Test
+    fun relayCircuitBreakerIsolatesCustomDomainAndHandlesCooldownWithoutDoubleEscalation() {
+        val official = RelayCircuitBreaker.buildCandidateList("https://quay.us.ci")
+        assertEquals("https://quay.us.ci", official.first())
+        assertEquals(9, official.size)
+
+        val custom = RelayCircuitBreaker.buildCandidateList("https://private.example.com")
+        assertEquals(listOf("https://private.example.com"), custom)
+
+        var now = 1_000_000L
+        val cb = RelayCircuitBreaker(failureThreshold = 2, baseCooldownMs = 60_000L, maxCooldownMs = 300_000L, clock = { now })
+        assertFalse(cb.recordFailure("https://a.test", "err1").opened)
+        val open1 = cb.recordFailure("https://a.test", "err2")
+        assertTrue(open1.opened)
+        assertTrue(cb.isOpen("https://a.test"))
+        val concurrent = cb.recordFailure("https://a.test", "err3", immediateOpen = true)
+        assertEquals(open1.openUntilMs, concurrent.openUntilMs)
+
+        cb.recordSuccess("https://b.test")
+        assertEquals(
+            listOf("https://b.test", "https://c.test", "https://a.test"),
+            cb.orderCandidates(listOf("https://a.test", "https://c.test", "https://b.test")),
+        )
+
+        now += 61_000L
+        assertFalse(cb.isOpen("https://a.test"))
+    }
+
+    @Test
+    fun quayRemoteClientFailsOverOn503AndTimeoutButNot401AndIsolatesCustomDomains() = runBlocking {
+        val jsonType = "application/json".toMediaType()
+        val hits = mutableListOf<String>()
+        val cb = RelayCircuitBreaker(failureThreshold = 2, baseCooldownMs = 60_000L)
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val host = "${req.url.scheme}://${req.url.host}"
+                hits += "$host${req.url.encodedPath}"
+                when {
+                    req.url.host == "quaybot.cc.cd" && req.url.encodedPath == "/api/account/hosts" ->
+                        Response.Builder()
+                            .request(req).protocol(Protocol.HTTP_1_1).code(503).message("Unavailable")
+                            .body("""{"ok":false,"error":"upstream_down"}""".toResponseBody(jsonType))
+                            .build()
+                    req.url.host == "quaybot.cc.cd" && req.url.encodedPath == "/api/auth/app-ticket" ->
+                        throw SocketTimeoutException("connect timed out")
+                    req.url.host == "quay.us.ci" && req.url.encodedPath == "/api/account/hosts" ->
+                        Response.Builder()
+                            .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .body("""{"ok":true,"email":"u@example.com","gatewayUrl":"https://quay.us.ci","hosts":[]}""".toResponseBody(jsonType))
+                            .build()
+                    req.url.host == "quay.us.ci" && req.url.encodedPath == "/api/auth/app-ticket" ->
+                        Response.Builder()
+                            .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .body("""{"ok":true,"ticket":"tkt-ok-123"}""".toResponseBody(jsonType))
+                            .build()
+                    req.url.host == "quay.us.ci" && req.url.encodedPath == "/api/auth/app-login" ->
+                        Response.Builder()
+                            .request(req).protocol(Protocol.HTTP_1_1).code(401).message("Unauthorized")
+                            .body("""{"ok":false,"error":"invalid_credentials"}""".toResponseBody(jsonType))
+                            .build()
+                    else ->
+                        Response.Builder()
+                            .request(req).protocol(Protocol.HTTP_1_1).code(503).message("Down")
+                            .body("""{"ok":false}""".toResponseBody(jsonType))
+                            .build()
+                }
+            }
+            .build()
+
+        val client = QuayRemoteClient(
+            baseUrl = "https://quaybot.cc.cd",
+            client = mockHttp,
+            circuit = cb,
+        )
+        // 1) fetchHosts 遇主域 503 自动熔断切到 quay.us.ci 并成功
+        val hostsRes = client.fetchHosts("dsh_hub_user=tok123")
+        assertTrue(hostsRes.ok)
+        assertTrue(cb.isOpen("https://quaybot.cc.cd"))
+        assertEquals(listOf("https://quaybot.cc.cd/api/account/hosts", "https://quay.us.ci/api/account/hosts"), hits)
+
+        // 2) 后续 appLogin 返回 401 不触发熔断、不切换域名
+        hits.clear()
+        val loginRes = client.appLogin("u@example.com", "wrong")
+        assertFalse(loginRes.ok)
+        assertFalse(cb.isOpen("https://quay.us.ci"))
+        assertEquals(listOf("https://quay.us.ci/api/auth/app-login"), hits)
+
+        // 3) 新熔断器下 fetchTicket 遇主域超时立即熔断切到 quay.us.ci
+        val cb2 = RelayCircuitBreaker(failureThreshold = 2, baseCooldownMs = 60_000L)
+        hits.clear()
+        val client2 = QuayRemoteClient(baseUrl = "https://quaybot.cc.cd", client = mockHttp, circuit = cb2)
+        val tktRes = client2.fetchTicket("dsh_hub_user=tok123", "h1/remote1")
+        assertTrue(tktRes.ok)
+        assertEquals("tkt-ok-123", tktRes.ticket)
+        assertTrue(cb2.isOpen("https://quaybot.cc.cd"))
+        assertEquals(listOf("https://quaybot.cc.cd/api/auth/app-ticket", "https://quay.us.ci/api/auth/app-ticket"), hits)
+
+        // 4) 自定义私有域故障时绝不发往官方 9 域名
+        val cbCustom = RelayCircuitBreaker(failureThreshold = 2, baseCooldownMs = 60_000L)
+        hits.clear()
+        val customClient = QuayRemoteClient(baseUrl = "https://private.example.com", client = mockHttp, circuit = cbCustom)
+        val customRes = customClient.fetchHosts("dsh_hub_user=tok123")
+        assertFalse(customRes.ok)
+        assertEquals(listOf("https://private.example.com/api/account/hosts"), hits)
     }
 }

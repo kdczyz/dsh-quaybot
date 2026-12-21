@@ -55,16 +55,21 @@ internal object EndpointSelector {
         return TransportPlan(tiers = tiers, relayFallbacks = relayFallbacks)
     }
 
-    /** 并发探测多中继域名 `/healthz`，首选健康直接返回，否则按最快 RTT 故障转移。 */
+    /** 并发探测多中继域名 `/healthz`（接入熔断记忆），首选健康直接返回，否则按最快 RTT 故障转移。 */
     suspend fun selectReachableRelay(
-        candidates: List<String> = QuayRemoteModels.ALL_BASE_URLS,
+        candidates: List<String> = emptyList(),
         preferred: String = QuayRemoteModels.DEFAULT_BASE_URL,
         totalTimeoutMs: Long = 3_000L,
+        circuit: RelayCircuitBreaker = RelayCircuitBreaker.shared,
     ): Selection {
-        val ordered = (listOf(preferred) + candidates)
-            .map { it.trim().trimEnd('/') }
+        val rawPool = if (candidates.isNotEmpty()) {
+            (listOf(preferred) + candidates).map { RelayCircuitBreaker.cleanBaseUrl(it) }.distinct()
+        } else {
+            RelayCircuitBreaker.buildCandidateList(preferred)
+        }
+        val filtered = rawPool
             .filter { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
-            .distinct()
+        val ordered = circuit.orderCandidates(filtered)
         if (ordered.isEmpty()) {
             return Selection(Route.RELAY, QuayRemoteModels.DEFAULT_BASE_URL, reason = "no-candidates")
         }
@@ -74,14 +79,25 @@ internal object EndpointSelector {
             callTimeoutMs = 2_000L,
             socketFactory = null,
         )
-        suspend fun probe(baseUrl: String): Selection? = runCatching {
+        suspend fun probe(baseUrl: String): Selection? {
             val started = System.currentTimeMillis()
-            val req = Request.Builder().url("$baseUrl/healthz").get().header("Cache-Control", "no-store").build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                Selection(Route.RELAY, baseUrl, rttMs = (System.currentTimeMillis() - started).coerceAtLeast(0L), reason = "health-ok")
+            return try {
+                val req = Request.Builder().url("$baseUrl/healthz").get().header("Cache-Control", "no-store").build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        if (RelayCircuitBreaker.shouldFailoverStatus(resp.code)) {
+                            circuit.recordFailure(baseUrl, "HTTP ${resp.code}", immediateOpen = resp.code >= 502)
+                        }
+                        return@use null
+                    }
+                    circuit.recordSuccess(baseUrl)
+                    Selection(Route.RELAY, baseUrl, rttMs = (System.currentTimeMillis() - started).coerceAtLeast(0L), reason = "health-ok")
+                }
+            } catch (e: Exception) {
+                circuit.recordFailure(baseUrl, e.message ?: e.javaClass.simpleName, immediateOpen = RelayCircuitBreaker.isImmediateTripError(e))
+                null
             }
-        }.getOrNull()
+        }
 
         return withTimeoutOrNull(totalTimeoutMs) {
             coroutineScope {
