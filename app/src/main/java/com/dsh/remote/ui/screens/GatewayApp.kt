@@ -533,7 +533,7 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
             }
         }
         // 文件夹：优先与 DSH 桌面客户端（workspace/follow + tree.ts）一比一对齐 ——
-        // 📌 置顶 / 各工作区（public-bot、DS Bot、bot、dsh-bot、默认工作区） / 未分组 / 📦 已归档；
+        // 📌 置顶 / 各工作区（Quay、DS Bot、bot、dsh-bot、默认工作区） / 未分组 / 📦 已归档；
         // 未选中的空白占位会话（blank=true）自动隐藏，杜绝 (空会话) 污染列表。
         val activeAgentPreset by live.agentPresetFlow.collectAsState()
         val effectivePresetId = activeAgentPreset?.takeIf { it.isNotBlank() }

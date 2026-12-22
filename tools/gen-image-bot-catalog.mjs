@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 // 与 Desktop/Image-bot 当前内置形象保持同步：SHAPES（sphere/star）+ gallery（ghost/guardian/neko/orbiter/spark）。
 // 运行前先把 Image-bot 的 gallery/*.json 与 shapes.ts 的两条 definition 同步到该目录。
-const gal = process.env.IMAGE_BOT_GALLERY || '/home/ubuntu/Desktop/public-bot/assets/image-bot-gallery';
-const out = '/home/ubuntu/Desktop/public-bot/app/src/main/java/com/dsh/remote/ui/screens/chat/BotAvatarCatalog.kt';
+const gal = process.env.IMAGE_BOT_GALLERY || '/home/ubuntu/Desktop/Quay/assets/image-bot-gallery';
+const out = '/home/ubuntu/Desktop/Quay/app/src/main/java/com/dsh/remote/ui/screens/chat/BotAvatarCatalog.kt';
 const items = [];
 for (const f of fs.readdirSync(gal).filter(x=>x.endsWith('.json'))) {
   const d = JSON.parse(fs.readFileSync(path.join(gal,f),'utf8'));

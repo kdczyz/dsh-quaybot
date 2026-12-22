@@ -5516,8 +5516,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * 新建会话并进入聊天：绑定到当前会话所属的工作区。
-     * 与桌面端「新建会话」胶囊一致——当前打开的是 public-bot 工作区的会话，
-     * 点新建就落回 public-bot；当前会话不在任何工作区时维持原行为（服务端默认目录）。
+     * 与桌面端「新建会话」胶囊一致——当前打开的是 Quay 工作区的会话，
+     * 点新建就落回 Quay；当前会话不在任何工作区时维持原行为（服务端默认目录）。
      */
     fun startNewSession() {
         val currentLive = activeLive
