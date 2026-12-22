@@ -94,26 +94,20 @@ class SessionArtifactsTailTest {
     // ---- 会话结束收起工作过程 ----
 
     @Test
-    fun `a closed group collapses to one summary line only after the whole answer ends`() {
+    fun `hidden mode collapses immediately while partial keeps three rows during and after run`() {
         val mode = DshChatModel.TranscriptViewMode
-        // 总开关=仅最终回答：completion 下「整轮回答已结束」才收成一行摘要
-        assertTrue(mode.collapsesToSummary("standard", "final", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = false))
-        assertTrue(mode.collapsesToSummary("compact", "final", "completion", groupClosed = true, isLatestTurn = false, running = false, expanded = false))
-        // 回答还在流式（即便这一组已 closed）：不收起，继续展示流程
-        assertFalse(mode.collapsesToSummary("standard", "final", "completion", groupClosed = true, isLatestTurn = true, running = true, expanded = false))
-        // 用户点开：按档位铺行
-        assertFalse(mode.collapsesToSummary("standard", "final", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = true))
-        // 组还没结束：实时步骤要看
-        assertFalse(mode.collapsesToSummary("standard", "final", "completion", groupClosed = false, isLatestTurn = true, running = false, expanded = false))
-        // next-input：最新一轮保持展开，不是最新轮才收
-        assertTrue(mode.collapsesToSummary("standard", "final", "next-input", groupClosed = true, isLatestTurn = false, running = false, expanded = false))
-        assertFalse(mode.collapsesToSummary("standard", "final", "next-input", groupClosed = true, isLatestTurn = true, running = false, expanded = false))
-        // 全部回复只控制 Assistant 文本；工具流程仍按时机收起
-        assertTrue(mode.collapsesToSummary("standard", "all", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = false))
-        assertTrue(mode.collapsesToSummary("compact", "all", "next-input", groupClosed = true, isLatestTurn = false, running = false, expanded = false))
-        // 详细档的历史流程可收起；已下线的「完全展开」读入归到详细，同样可收起
-        assertTrue(mode.collapsesToSummary("detailed", "final", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = false))
-        assertTrue(mode.collapsesToSummary("verbose", "final", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = false))
+        // 不展示档：运行中/结束/默认收起都只留一行摘要，点开才显示轨迹
+        assertTrue(mode.collapsesToSummary("hidden", "final", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = false))
+        assertTrue(mode.collapsesToSummary("hidden", "final", "completion", groupClosed = false, isLatestTurn = true, running = true, expanded = false))
+        assertTrue(mode.collapsesToSummary("hidden", "all", "next-input", groupClosed = true, isLatestTurn = false, running = false, expanded = false))
+        assertFalse(mode.collapsesToSummary("hidden", "final", "completion", groupClosed = false, isLatestTurn = true, running = true, expanded = true))
+
+        // 展示部分档：不算整组折成一行，默认只铺最新 3 行窗口（无论运行中或结束、无论收起时机）
+        assertFalse(mode.collapsesToSummary("partial", "final", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = false))
+        assertFalse(mode.collapsesToSummary("partial", "final", "completion", groupClosed = false, isLatestTurn = true, running = true, expanded = false))
+        assertFalse(mode.collapsesToSummary("partial", "all", "next-input", groupClosed = true, isLatestTurn = false, running = false, expanded = false))
+        assertEquals(3, mode.liveWindow((1..9).toList(), "partial").size)
+        assertEquals(emptyList<Int>(), mode.liveWindow((1..9).toList(), "hidden"))
     }
 
     @Test
@@ -134,24 +128,25 @@ class SessionArtifactsTailTest {
     fun `running long groups only lay out the tail window`() {
         val mode = DshChatModel.TranscriptViewMode
         val steps = (1..40).toList()
-        assertEquals(12, mode.liveWindow(steps, "detailed").size)
-        assertEquals(listOf(29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40), mode.liveWindow(steps, "detailed"))
-        // 标准档窗口更小：3
-        assertEquals(3, mode.liveWindow(steps, "standard").size)
+        assertEquals(12, mode.liveWindow(steps, "all").size)
+        assertEquals(listOf(29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40), mode.liveWindow(steps, "all"))
+        // 展示部分档窗口更小：3；不展示档折叠为一行：0
+        assertEquals(3, mode.liveWindow(steps, "partial").size)
+        assertEquals(0, mode.liveWindow(steps, "hidden").size)
         // 短轨迹原样返回
-        assertEquals(2, mode.liveWindow(listOf(1, 2), "detailed").size)
+        assertEquals(2, mode.liveWindow(listOf(1, 2), "all").size)
     }
 
     @Test
     fun `very long running groups are not expanded by default`() {
         val mode = DshChatModel.TranscriptViewMode
-        assertTrue(mode.processGroupDefaultExpanded("standard", "final", "completion", groupClosed = false, isLatestTurn = true, running = true, memberCount = 5))
-        assertFalse(mode.processGroupDefaultExpanded("standard", "final", "completion", groupClosed = false, isLatestTurn = true, running = true, memberCount = 40))
-        assertFalse(mode.processGroupDefaultExpanded("standard", "final", "next-input", groupClosed = false, isLatestTurn = true, running = false, memberCount = 40))
+        assertFalse(mode.processGroupDefaultExpanded("partial", "final", "completion", groupClosed = false, isLatestTurn = true, running = true, memberCount = 5))
+        assertFalse(mode.processGroupDefaultExpanded("partial", "final", "completion", groupClosed = false, isLatestTurn = true, running = true, memberCount = 40))
+        assertFalse(mode.processGroupDefaultExpanded("partial", "final", "next-input", groupClosed = false, isLatestTurn = true, running = false, memberCount = 40))
         // 总开关=全部回复：结束后的组默认不展开（按档位铺步骤窗口，不收成摘要）
-        assertFalse(mode.processGroupDefaultExpanded("standard", "all", "completion", groupClosed = true, isLatestTurn = true, running = false, memberCount = 5))
+        assertFalse(mode.processGroupDefaultExpanded("partial", "all", "completion", groupClosed = true, isLatestTurn = true, running = false, memberCount = 5))
         // 未结束仍然展开看实时流程
-        assertTrue(mode.processGroupDefaultExpanded("standard", "all", "completion", groupClosed = false, isLatestTurn = true, running = true, memberCount = 5))
+        assertFalse(mode.processGroupDefaultExpanded("partial", "all", "completion", groupClosed = false, isLatestTurn = true, running = true, memberCount = 5))
     }
 
     // ---- 尾部引用图 ----

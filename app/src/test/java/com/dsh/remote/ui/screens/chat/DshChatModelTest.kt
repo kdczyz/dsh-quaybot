@@ -50,7 +50,7 @@ class DshChatModelTest {
             ChatItem(Kind.Assistant, 4, "a1", text = "我看到代码了，下面修改：", turn = 1),
             ChatItem(Kind.Tool, 5, "t2", turn = 1, tool = ToolInfo("c2", "web_search", """{"queries":["deepseek harness"]}"""), toolStatus = ToolStatus.RUNNING),
         )
-        val entries = DshChatModel.buildFlowEntries(items, sessionRunning = true, transcriptView = "detailed")
+        val entries = DshChatModel.buildFlowEntries(items, sessionRunning = true, transcriptView = "partial")
         assertEquals(4, entries.size)
         assertTrue(entries[0] is DshChatModel.FlowEntry.UserRow)
         val firstGroup = entries[1] as DshChatModel.FlowEntry.ProcessGroup
@@ -143,8 +143,8 @@ class DshChatModelTest {
             ),
             ChatTranscript.ChatItem(ChatTranscript.Kind.Assistant, seq = 4, key = "a2", text = "检查完毕，这是最终结论", turn = 1),
         )
-        val allEntries = DshChatModel.buildFlowEntries(items, sessionRunning = false, transcriptView = "detailed", foldedReplies = "all")
-        val finalOnlyEntries = DshChatModel.buildFlowEntries(items, sessionRunning = false, transcriptView = "detailed", foldedReplies = "final")
+        val allEntries = DshChatModel.buildFlowEntries(items, sessionRunning = false, transcriptView = "partial", foldedReplies = "all")
+        val finalOnlyEntries = DshChatModel.buildFlowEntries(items, sessionRunning = false, transcriptView = "partial", foldedReplies = "final")
         assertEquals(2, allEntries.count { it is DshChatModel.FlowEntry.AssistantRow })
         val kept = finalOnlyEntries.filterIsInstance<DshChatModel.FlowEntry.AssistantRow>()
         assertEquals(1, kept.size)

@@ -55,7 +55,7 @@ class MergedProcessRowRenderTest {
     @Test
     fun `final mode renders a single collapsed summary row for the whole turn`() {
         val entries = DshChatModel.buildFlowEntries(
-            turnWithThreeBursts(), sessionRunning = false, transcriptView = "standard",
+            turnWithThreeBursts(), sessionRunning = false, transcriptView = "partial",
             foldedReplies = "final", collapseTiming = "completion",
         )
         val group = entries.filterIsInstance<DshChatModel.FlowEntry.ProcessGroup>().single()
@@ -68,7 +68,7 @@ class MergedProcessRowRenderTest {
                     onToggle = {},
                     expandedTools = mutableStateMapOf(),
                     light = true,
-                    view = "standard",
+                    view = "partial",
                     collapseToSummary = true,
                 )
             }
@@ -85,7 +85,7 @@ class MergedProcessRowRenderTest {
     @Test
     fun `expanding the merged summary lays out every step at once`() {
         val entries = DshChatModel.buildFlowEntries(
-            turnWithThreeBursts(), sessionRunning = false, transcriptView = "standard",
+            turnWithThreeBursts(), sessionRunning = false, transcriptView = "partial",
             foldedReplies = "final", collapseTiming = "completion",
         )
         val group = entries.filterIsInstance<DshChatModel.FlowEntry.ProcessGroup>().single()
@@ -98,7 +98,7 @@ class MergedProcessRowRenderTest {
                     onToggle = {},
                     expandedTools = mutableStateMapOf("c1" to true, "c2" to true, "c3" to true),
                     light = true,
-                    view = "standard",
+                    view = "partial",
                     collapseToSummary = false,
                 )
             }

@@ -21,15 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DesktopWindows
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -50,6 +42,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -62,6 +59,112 @@ import com.dsh.remote.R
 
 /** 顶栏左右按钮与侧栏顶部圆按钮同尺寸（52dp）：左圆直径、右侧胶囊高度一致。 */
 private val TopBarButtonSize: androidx.compose.ui.unit.Dp = 52.dp
+
+/** 二级菜单图标统一为 20dp、1.75 描边、圆角端点的 Lucide 线性图标。 */
+private val TopBarMenuIconSize = 20.dp
+private const val TopBarMenuStrokeWidth = 1.75f
+
+/**
+ * 右上角二级菜单共用的 Lucide 图标集。
+ * 所有图标保持同一 24×24 viewport、无实心填充、1.75 圆角描边。
+ */
+private object TopBarMenuIcons {
+    private fun lucideIcon(name: String, vararg paths: String): ImageVector =
+        ImageVector.Builder(
+            name = "TopBarLucide_$name",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            paths.forEach { pathData ->
+                addPath(
+                    pathData = PathParser().parsePathString(pathData).toNodes(),
+                    fill = null,
+                    stroke = SolidColor(Color.Black),
+                    strokeLineWidth = TopBarMenuStrokeWidth,
+                    strokeLineCap = StrokeCap.Round,
+                    strokeLineJoin = StrokeJoin.Round,
+                )
+            }
+        }.build()
+
+    val Ellipsis: ImageVector by lazy {
+        lucideIcon(
+            "Ellipsis",
+            "M5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
+            "M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
+            "M17 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
+        )
+    }
+
+    // Lucide folder-open
+    val FolderOpen: ImageVector by lazy {
+        lucideIcon(
+            "FolderOpen",
+            "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2",
+        )
+    }
+
+    // Lucide monitor
+    val Monitor: ImageVector by lazy {
+        lucideIcon(
+            "Monitor",
+            "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z",
+            "M8 21h8",
+            "M12 17v4",
+        )
+    }
+
+    // Lucide pin
+    val Pin: ImageVector by lazy {
+        lucideIcon(
+            "Pin",
+            "M12 17v5",
+            "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1v3.76Z",
+        )
+    }
+
+    // Lucide pencil
+    val Pencil: ImageVector by lazy {
+        lucideIcon(
+            "Pencil",
+            "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z",
+            "m15 5 4 4",
+        )
+    }
+
+    // Lucide copy
+    val Copy: ImageVector by lazy {
+        lucideIcon(
+            "Copy",
+            "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z",
+            "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2",
+        )
+    }
+
+    // Lucide archive
+    val Archive: ImageVector by lazy {
+        lucideIcon(
+            "Archive",
+            "M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z",
+            "M4 9v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9",
+            "M10 13h4",
+        )
+    }
+
+    // Lucide archive-arrow-up（取消归档）
+    val Unarchive: ImageVector by lazy {
+        lucideIcon(
+            "ArchiveArrowUp",
+            "M12 13v8",
+            "M20 8v11a2 2 0 0 1-2 2h-2",
+            "M4 8v11a2 2 0 0 0 2 2h2",
+            "m9 16 3-3 3 3",
+            "M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z",
+        )
+    }
+}
 
 /**
  * 悬浮顶栏：左菜单 + 中间连接状态胶囊提示（正在连接中 / 连接成功 / 异常可重连）+ 右上角胶囊
@@ -196,10 +299,10 @@ internal fun ReplicaTopBar(
                     .background(TopControlBg),
             ) {
                 Icon(
-                    imageVector = Icons.Filled.DesktopWindows,
+                    imageVector = TopBarMenuIcons.Monitor,
                     contentDescription = "虚拟屏幕",
                     tint = LinkBlue,
-                    modifier = Modifier.size(21.dp),
+                    modifier = Modifier.size(TopBarMenuIconSize),
                 )
             }
         } else {
@@ -246,10 +349,10 @@ internal fun ReplicaTopBar(
                         },
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.MoreHoriz,
+                        imageVector = TopBarMenuIcons.Ellipsis,
                         contentDescription = "更多",
                         tint = TextWhite,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(TopBarMenuIconSize),
                     )
 
                     // 右上角三点二级菜单：文件 / 显示屏幕 / 置顶 / 重命名 / 复制会话串 ID / 归档
@@ -264,7 +367,12 @@ internal fun ReplicaTopBar(
                         DropdownMenuItem(
                             text = { Text("文件", color = TextWhite, fontSize = 14.sp) },
                             leadingIcon = {
-                                Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = TextWhite, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = TopBarMenuIcons.FolderOpen,
+                                    contentDescription = null,
+                                    tint = TextWhite,
+                                    modifier = Modifier.size(TopBarMenuIconSize),
+                                )
                             },
                             onClick = {
                                 moreMenuOpen = false
@@ -274,7 +382,12 @@ internal fun ReplicaTopBar(
                         DropdownMenuItem(
                             text = { Text("显示屏幕", color = TextWhite, fontSize = 14.sp) },
                             leadingIcon = {
-                                Icon(Icons.Filled.DesktopWindows, contentDescription = null, tint = TextWhite, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = TopBarMenuIcons.Monitor,
+                                    contentDescription = null,
+                                    tint = TextWhite,
+                                    modifier = Modifier.size(TopBarMenuIconSize),
+                                )
                             },
                             onClick = {
                                 moreMenuOpen = false
@@ -291,10 +404,10 @@ internal fun ReplicaTopBar(
                             },
                             leadingIcon = {
                                 Icon(
-                                    Icons.Filled.PushPin,
+                                    imageVector = TopBarMenuIcons.Pin,
                                     contentDescription = null,
                                     tint = if (sessionPinned) LinkBlue else TextWhite,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(TopBarMenuIconSize),
                                 )
                             },
                             onClick = {
@@ -305,7 +418,12 @@ internal fun ReplicaTopBar(
                         DropdownMenuItem(
                             text = { Text("重命名", color = TextWhite, fontSize = 14.sp) },
                             leadingIcon = {
-                                Icon(Icons.Filled.Edit, contentDescription = null, tint = TextWhite, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = TopBarMenuIcons.Pencil,
+                                    contentDescription = null,
+                                    tint = TextWhite,
+                                    modifier = Modifier.size(TopBarMenuIconSize),
+                                )
                             },
                             onClick = {
                                 moreMenuOpen = false
@@ -316,7 +434,12 @@ internal fun ReplicaTopBar(
                         DropdownMenuItem(
                             text = { Text("复制对话串 ID", color = TextWhite, fontSize = 14.sp) },
                             leadingIcon = {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = TextWhite, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = TopBarMenuIcons.Copy,
+                                    contentDescription = null,
+                                    tint = TextWhite,
+                                    modifier = Modifier.size(TopBarMenuIconSize),
+                                )
                             },
                             onClick = {
                                 moreMenuOpen = false
@@ -338,10 +461,14 @@ internal fun ReplicaTopBar(
                             },
                             leadingIcon = {
                                 Icon(
-                                    if (sessionArchived) Icons.Filled.Unarchive else Icons.Filled.Archive,
+                                    imageVector = if (sessionArchived) {
+                                        TopBarMenuIcons.Unarchive
+                                    } else {
+                                        TopBarMenuIcons.Archive
+                                    },
                                     contentDescription = null,
                                     tint = Color(0xFFEF4444),
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(TopBarMenuIconSize),
                                 )
                             },
                             onClick = {

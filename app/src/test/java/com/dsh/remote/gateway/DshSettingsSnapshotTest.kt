@@ -190,7 +190,7 @@ class DshSettingsSnapshotTest {
         assertEquals(13, ui.codeFontSize)
         assertEquals(15, ui.terminalFontSize)
         assertEquals("serif", ui.textFontFamily)
-        assertEquals("compact", ui.transcriptView)
+        assertEquals("partial", ui.transcriptView)
         assertEquals("next-input", ui.collapseTiming)
         assertEquals("final", ui.foldedReplies)
         assertEquals("compact", ui.performanceUsage)

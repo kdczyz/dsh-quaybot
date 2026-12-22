@@ -90,7 +90,7 @@ object DshSettingsSnapshot {
         val codeFontSize: Int = 12,                 // 10..16
         val terminalFontSize: Int = 13,             // 10..20
         val textFontFamily: String = "",
-        val transcriptView: String = "compact",     // compact / standard / detailed / hidden（verbose 已下线，读入时归一到 detailed）
+        val transcriptView: String = "partial",     // hidden / partial / all（旧四档读入归一到新三档）
         val collapseTiming: String = "completion",  // completion / next-input
         val foldedReplies: String = "all",          // all / final
         val performanceUsage: String = "detailed",  // compact / detailed
@@ -103,19 +103,17 @@ object DshSettingsSnapshot {
     )
 
     /**
-     * 工作步骤显示档位：`compact` / `standard` / `detailed` / `hidden`。
+     * Agent 轨迹展示三档：`hidden`（不展示）/ `partial`（展示部分）/ `all`（全部展示）。
      *
-     * 「完全展开 `verbose`」已下线，读入归到 `detailed`；旧别名 `normal` / `expanded` 同理；
-     * 未知值按默认档 `compact`（折叠态只留最新 1 步）。
-     * 读 Host 快照、读本地缓存、写回设置三处共用同一口径，避免界面上出现一个选不中的档位。
+     * 旧四档 `compact` / `standard` / `detailed` / `verbose` 及别名读入归一到 `partial`，
+     * 旧 `hidden` 归一到新 `hidden`（同样保留点开查看全部轨迹）；未知值按默认档 `partial`。
+     * 读 Host 快照、读本地缓存、写回设置三处共用同一口径。
      */
     fun normalizeTranscriptView(raw: String?): String = when (raw) {
-        "compact" -> "compact"
-        "standard" -> "standard"
-        "detailed" -> "detailed"
         "hidden" -> "hidden"
-        "verbose", "expanded", "normal" -> "detailed"
-        else -> "compact"
+        "partial", "all" -> raw
+        "compact", "standard", "detailed", "verbose", "expanded", "normal" -> "partial"
+        else -> "partial"
     }
 
     fun extractUiPreferences(settings: Value?): UiPreferences {
@@ -459,14 +457,12 @@ object DshSettingsSnapshot {
         "system" -> "跟随系统"
         "zh" -> "简体中文"
         "en" -> "英文"
-        "compact" -> "简洁"
-        "standard" -> "标准"
-        "detailed" -> "详细"
-        "hidden" -> "不展示工具调用"
-        "verbose" -> "详细"
+        "hidden" -> "不展示"
+        "partial" -> "展示部分"
+        "all" -> "全部展示"
+        "compact", "standard", "detailed", "verbose" -> "展示部分"
         "completion" -> "回答结束后"
         "next-input" -> "下次有新消息时"
-        "all" -> "全部回复"
         "final" -> "仅最终回答（工具记录合并为一条）"
         "sidebar" -> "应用内侧栏"
         "new-tab" -> "默认浏览器"

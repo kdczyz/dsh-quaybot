@@ -152,6 +152,49 @@ class TopBarCapsuleTest {
     }
 
     @Test
+    fun topBarSecondaryMenuUsesUnifiedLucideOutlineIcons() {
+        val topBar = readSource("src/main/java/com/dsh/remote/ui/screens/chat/TopBar.kt")
+
+        assertTrue("二级菜单应使用 Lucide 图标集", "private object TopBarMenuIcons" in topBar)
+        assertTrue("描边宽度应为 1.75", "private const val TopBarMenuStrokeWidth = 1.75f" in topBar)
+        assertTrue("图标尺寸应统一为 20dp", "private val TopBarMenuIconSize = 20.dp" in topBar)
+        assertEquals(
+            "每个 Lucide path 都必须使用圆角端点",
+            1,
+            Regex("strokeLineCap = StrokeCap.Round").findAll(topBar).count(),
+        )
+        assertEquals(
+            "每个 Lucide path 都必须使用圆角连接",
+            1,
+            Regex("strokeLineJoin = StrokeJoin.Round").findAll(topBar).count(),
+        )
+        assertTrue("Lucide path 不得使用实心填充", "fill = null" in topBar)
+        assertEquals(
+            "菜单六个语义动作必须保持在同一 Lucide 对象内",
+            listOf("FolderOpen", "Monitor", "Pin", "Pencil", "Copy", "Archive").all { "val $it: ImageVector" in topBar },
+            true,
+        )
+        assertTrue("取消归档应使用 Lucide archive-arrow-up 的线性变体", "val Unarchive: ImageVector" in topBar)
+        assertTrue(
+            "二级菜单不能再引用 Material Filled 图标",
+            listOf(
+                "Icons.Filled.FolderOpen",
+                "Icons.Filled.DesktopWindows",
+                "Icons.Filled.PushPin",
+                "Icons.Filled.Edit",
+                "Icons.Filled.ContentCopy",
+                "Icons.Filled.Archive",
+                "Icons.Filled.Unarchive",
+            ).none { it in topBar },
+        )
+        assertEquals(
+            "顶栏更多、虚拟屏幕及六个二级菜单项都必须直接使用 20dp Lucide 尺寸",
+            8,
+            Regex("Modifier\\.size\\(TopBarMenuIconSize\\)").findAll(topBar).count(),
+        )
+    }
+
+    @Test
     fun darkTopControlsUseDarkGray353638WhileLightStaysWhite() {
         try {
             DshTheme.apply(UiPreferences(appearance = "light"), systemDark = false)

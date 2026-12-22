@@ -57,20 +57,20 @@ class UserRequirementsUnitTest {
             """.trimIndent(),
         )
         var snap = DshSettingsSnapshot.parse(raw)
-        snap = DshSettingsSnapshot.withUpdatedValue(snap, "ui-chat", listOf("transcriptView"), JsonPrimitive("standard"), bumpRevision = true)!!
+        snap = DshSettingsSnapshot.withUpdatedValue(snap, "ui-chat", listOf("transcriptView"), JsonPrimitive("partial"), bumpRevision = true)!!
         snap = DshSettingsSnapshot.withUpdatedValue(snap, "ui-chat", listOf("performanceUsage"), JsonPrimitive("compact"), bumpRevision = true)!!
         snap = DshSettingsSnapshot.withUpdatedValue(snap, "ui-chat", listOf("nested", "a"), JsonPrimitive(true), bumpRevision = true)!!
         snap = DshSettingsSnapshot.withUpdatedValue(snap, "agent-preset-registry", listOf("selectedDefault"), JsonPrimitive("custom-research"), bumpRevision = true)!!
 
         val uiChat = snap.find("ui-chat")
         assertNotNull(uiChat)
-        assertEquals("standard", uiChat?.value?.get("transcriptView")?.jsonPrimitive?.content)
+        assertEquals("partial", uiChat?.value?.get("transcriptView")?.jsonPrimitive?.content)
         assertEquals("compact", uiChat?.value?.get("performanceUsage")?.jsonPrimitive?.content)
         assertEquals(true, uiChat?.value?.get("nested")?.jsonObject?.get("a")?.jsonPrimitive?.booleanOrNull)
         assertEquals(4L, uiChat?.revision)
 
         val prefs = DshSettingsSnapshot.extractUiPreferences(snap)
-        assertEquals("standard", prefs.transcriptView)
+        assertEquals("partial", prefs.transcriptView)
         assertEquals("compact", prefs.performanceUsage)
         assertEquals("custom-research", prefs.defaultPreset)
     }

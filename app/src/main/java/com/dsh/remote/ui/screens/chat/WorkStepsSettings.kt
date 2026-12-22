@@ -26,15 +26,14 @@ private data class DisplayModeOption(
 )
 
 private val displayModeOptions = listOf(
-    DisplayModeOption("compact", "简洁", "折叠时只留最新 1 步，其余点开查看"),
-    DisplayModeOption("standard", "标准", "折叠时留最新 3 步，保留实时摘要"),
-    DisplayModeOption("detailed", "详细", "运行中全部步骤，隐藏思考和详情"),
-    DisplayModeOption("hidden", "不展示工具调用", "整组过程不出现，也不留折叠摘要"),
+    DisplayModeOption("hidden", "不展示", "全部折叠为一行，点开可查看全部轨迹"),
+    DisplayModeOption("partial", "展示部分", "展示最新 3 行，点开可查看全部轨迹"),
+    DisplayModeOption("all", "全部展示", "全部轨迹内容不折叠展示"),
 )
 
 /**
  * 工作步骤设置的唯一页面。三个字段各自只负责一件事：
- * transcriptView=折叠态铺几步 / 是否展示工具调用；collapseTiming=流程何时收起；foldedReplies=保留哪些回复。
+ * transcriptView=轨迹展示三档（不展示 / 展示部分 / 全部展示）；collapseTiming=流程何时收起；foldedReplies=保留哪些回复。
  */
 @Composable
 internal fun WorkStepsSettings(
@@ -50,7 +49,7 @@ internal fun WorkStepsSettings(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SettingsCard(title = "工作步骤显示") {
             Text(
-                "折叠时只铺最新几步，点开标题看全部；最后一档完全不出现工具调用。",
+                "三档控制轨迹折叠程度；不展示与展示部分都可点标题展开查看全部轨迹。",
                 color = TextGray,
                 fontSize = 12.5.sp,
                 lineHeight = 18.sp,
@@ -94,7 +93,7 @@ internal fun WorkStepsSettings(
                     secondTitle = "下次有新消息时",
                     selectedId = collapseTiming,
                     enabled = !hidesToolCalls,
-                    disabledHint = "这一档不展示工具调用，没有流程可收起",
+                    disabledHint = "全部展示档不折叠，没有流程可收起",
                     onSelect = onCollapseTimingChange,
                 )
                 ChoicePair(

@@ -956,7 +956,7 @@ internal fun SettingsScreen(
                             SearchSettingEntry("个性化", "浅色、深色、跟随系统与字号字体", Icons.Filled.Palette, iconBlueBg, iconBlueTint, "个性化 外观 主题 深色 浅色 系统 字号 字体") {
                                 currentPage = SettingsPage.PERSONALIZATION
                             },
-                            SearchSettingEntry("工作步骤展示与回复", "默认折叠、点开的细节、收起时机与回复保留", Icons.Filled.Tune, iconAmberBg, iconAmberTint, "工作步骤 折叠 展开 收起 摘要 简洁 标准 详细 回复") {
+                            SearchSettingEntry("Agent 轨迹展示与回复", "不展示、展示部分、全部展示与收起时机", Icons.Filled.Tune, iconAmberBg, iconAmberTint, "轨迹 工作步骤 折叠 展开 收起 摘要 不展示 展示部分 全部展示 回复") {
                                 currentPage = SettingsPage.CHAT_DISPLAY
                             },
                             SearchSettingEntry("繁忙时发送行为", "排队发送或立即插话", Icons.Filled.SwapHoriz, iconBlueBg, iconBlueTint, "发送 排队 插话 繁忙 投递") {
@@ -1164,7 +1164,7 @@ internal fun SettingsScreen(
                                     icon = Icons.Filled.Tune,
                                     iconBg = iconAmberBg,
                                     iconTint = iconAmberTint,
-                                    title = "工作步骤展示",
+                                    title = "Agent 轨迹展示",
                                     trailingText = transcriptDisplay,
                                     onClick = { currentPage = SettingsPage.CHAT_DISPLAY },
                                 )

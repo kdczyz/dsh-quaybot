@@ -3934,7 +3934,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             codeFontSize = prefs.getInt("ui_code_font_size", 12).coerceIn(10, 20),
             terminalFontSize = prefs.getInt("ui_terminal_font_size", 13).coerceIn(10, 20),
             textFontFamily = prefs.getString("ui_text_font_family", "").orEmpty(),
-            transcriptView = DshSettingsSnapshot.normalizeTranscriptView(prefs.getString("ui_transcript_view", "compact")),
+            transcriptView = DshSettingsSnapshot.normalizeTranscriptView(prefs.getString("ui_transcript_view", "partial")),
             collapseTiming = prefs.getString("ui_collapse_timing", "completion") ?: "completion",
             foldedReplies = prefs.getString("ui_folded_replies", "all") ?: "all",
             performanceUsage = prefs.getString("ui_perf_usage", "detailed") ?: "detailed",

@@ -105,7 +105,7 @@ import kotlinx.coroutines.launch
 /**
  * DSH 官方对话页消息渲染（对齐 `dsh-client-ui-chat`）：
  * - 用户消息：右对齐柔和蓝气泡，带图片/文件附件徽章
- * - 过程组（思考 + 工具调用 + 上下文注入）：按 DSH 规则自动折叠归类（如「执行了命令」「执行了命令并修改了文件」「已搜索网页」），点击展开逐条明细
+ * - 过程组（思考 + 工具调用）：按 DSH 规则自动折叠归类（如「执行了命令」「执行了命令并修改了文件」「已搜索网页」），点击展开逐条明细
  * - 助手回复：无气泡全宽 Markdown 正文，流式期间纯文本零正则卡顿，落定后完整渲染标题/行内代码/代码块/表格/链接
  * - 实时运行状态：「深度求索中，用时 X秒 ···」按秒刷新
  * - 交互卡片：任务清单 todos + 提问卡 / 计划审查 / 行动卡 / 工具审批卡
@@ -312,7 +312,7 @@ private fun RemoteMessageListContent(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     light: Boolean = false,
-    transcriptView: String = DshChatModel.TranscriptViewMode.COMPACT,
+    transcriptView: String = DshChatModel.TranscriptViewMode.PARTIAL,
     collapseTiming: String = "completion",
     foldedReplies: String = "all",
     cards: List<DshCards.Card> = emptyList(),
@@ -425,6 +425,21 @@ private fun RemoteMessageListContent(
     }
     val running by live.runningFlow.collectAsState()
     val turnStartTime by live.turnStartTimeFlow.collectAsState()
+    var elapsedNow by remember(live, activeSessionId) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(running, turnStartTime, live, activeSessionId) {
+        while (running) {
+            elapsedNow = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    val elapsedText: String? = if (running) {
+        val start = turnStartTime
+        if (start != null && start > 0L) {
+            DshChatModel.formatElapsed((elapsedNow - start).coerceAtLeast(1000L))
+        } else {
+            "1秒"
+        }
+    } else null
     val deliverablesByTurn by live.deliverablesFlow.collectAsState()
     val changesSummaries by live.changesSummaryFlow.collectAsState()
     // token 按钮：会话累计来自 projections；逐轮数据来自原始事件的 usage 字段。
@@ -726,9 +741,9 @@ private fun RemoteMessageListContent(
     }
 
     // 追踪主聊天视口当前停留的消息轮次与 seq，供右侧轨迹侧边栏打开时自动定位。
-    // 倒置后「中部可见行」的 index 要先减去前沿条目数（运行计时 / 审批 / 卡片 / BOT 卡）
+    // 倒置后「中部可见行」的 index 要先减去前沿条目数（审批 / 卡片 / BOT 卡）
     // 才是 displayEntries 下标；不在最新端时锚点取视口正中那一行，在最新端时直接取最新一行。
-    val leadingItemCount = (if (running) 1 else 0) + shownApprovals.size + shownCards.size +
+    val leadingItemCount = shownApprovals.size + shownCards.size +
         (if (isBotMode && activeBot != null) {
             botScreenHelps.count { it.botId == activeBot.id && it.roomId.isBlank() } +
                 botApprovals.count { it.botId == activeBot.id && it.roomId.isBlank() } +
@@ -861,12 +876,7 @@ private fun RemoteMessageListContent(
         // 底部却分到形象整段预留 —— 正是「最早消息被雾化遮住 + 最新底部留白过多」的根因。
         contentPadding = transcriptPhysicalPadding(contentPadding),
     ) {
-        if (running) {
-            item(key = "dsh-running-status") {
-                DshElapsedTimerTail(startTime = turnStartTime, light = light)
-                Spacer(Modifier.height(6.dp))
-            }
-        }
+        // 运行耗时不再作为独立条目飘在列表底部；由顶部状态栏右侧步数旁展示。
 
         itemsIndexed(shownApprovals, key = { idx, _ -> approvalKeys[idx] }) { _, approval ->
             DshApprovalCard(
@@ -1044,8 +1054,8 @@ private fun RemoteMessageListContent(
                             expandedGroups.remove(entry.key)
                         }
                     }
-                    // 「工作步骤展示」四档的可见步数/详情策略在 DshProcessGroupRow 内落地，
-                    // 这里只负责默认展开态：未结束展示实时流程；结束后按显示模式与时机收起。
+                    // 「Agent 轨迹展示」三档的可见步数策略在 DshProcessGroupRow 内落地，
+                    // 这里只负责默认展开态：档位决定是否展开，用户点开的手动展开态另行覆盖。
                     val defaultOpen = DshChatModel.TranscriptViewMode.processGroupDefaultExpanded(
                         view = transcriptView,
                         foldedReplies = foldedReplies,
@@ -1067,7 +1077,9 @@ private fun RemoteMessageListContent(
                         expandedTools = expandedTools,
                         light = light,
                         view = transcriptView,
-                        // 收起只由显示模式、整轮状态和时机决定；回复保留项不参与流程开关。
+                        // 本轮运行中：耗时紧跟步数放在顶部状态栏右侧。
+                        elapsedText = if (running && isLatestTurn) elapsedText else null,
+                        // 不展示档始终折为一行；展示部分保留最新 3 行；全部展示默认铺开。
                         collapseToSummary = DshChatModel.TranscriptViewMode.collapsesToSummary(
                             view = transcriptView,
                             foldedReplies = foldedReplies,
@@ -1524,50 +1536,6 @@ private fun UserAttachmentThumb(
         ratio = ratio,
         onClick = { onOpen(bytes) },
     )
-}
-
-/**
- * 生成文本右下角极简流光运行计时：删除原「深度求索中」大卡片，
- * 仅在生成内容右下角展示本次提问已运行时间，并带有从左到右流光效果。
- */
-@Composable
-private fun DshElapsedTimerTail(startTime: Long?, light: Boolean) {
-    var now by remember(startTime) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(startTime) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(1000)
-        }
-    }
-    val elapsedText = if (startTime != null && startTime > 0L) {
-        val elapsed = (now - startTime).coerceAtLeast(1000L)
-        DshChatModel.formatElapsed(elapsed)
-    } else {
-        "1秒"
-    }
-    val baseColor = if (light) Color(0xFF8C93A1) else Color(0xFF8E95A5)
-    val highlightColor = if (light) Color(0xFF1F2937) else Color(0xFFFFFFFF)
-
-    Row(
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            // 耗时显示整体上移 5dp：用 offset（支持负值）而非 padding（负值会抛异常崩溃）。
-            .offset(y = (-5).dp)
-            .padding(top = 2.dp, end = 2.dp),
-    ) {
-        ShimmerSweepText(
-            text = elapsedText,
-            active = true,
-            baseColor = baseColor,
-            highlightColor = highlightColor,
-            fontSize = 11.5.sp,
-            lineHeight = 16.sp,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
-        )
-    }
 }
 
 @Composable
