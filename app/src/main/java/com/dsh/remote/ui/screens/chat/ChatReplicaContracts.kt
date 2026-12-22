@@ -329,6 +329,10 @@ interface ChatReplicaActions {
     /** `/` 浮层打开：让上层按节流刷新服务端命令 + skill 目录（实时性对齐官方客户端）。 */
     fun onSlashMenuOpen() {}
     fun onOpenFeedback() {}
+    /** 顶栏三点二级菜单：打开远程主机文件页（与右侧栏「文件」一致）。 */
+    fun onTopBarOpenFiles() {}
+    /** 顶栏三点二级菜单：以应用内悬浮窗打开远程主屏幕。 */
+    fun onTopBarShowScreen() {}
     fun onBannerClick() {}
     fun onRightSidebarTabSelect(tab: String) {}
     fun onSelectAgentPreset(presetId: String) {}

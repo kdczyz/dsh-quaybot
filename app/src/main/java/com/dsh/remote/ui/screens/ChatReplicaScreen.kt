@@ -1071,6 +1071,12 @@ fun ChatReplicaScreen(
 
         // 标准模式（HARNESS）不再显示顶部 bot 形象模块；BOT 模式保持原样。
         val isBotMode = state.selectedMode == ChatMode.BOT
+        // 顶栏三点二级菜单的当前会话上下文：置顶/重命名/归档状态从左侧栏会话列表同步读取。
+        val currentSession = remember(state.folders, state.currentSessionId) {
+            state.folders.firstNotNullOfOrNull { folder ->
+                folder.sessions.firstOrNull { it.id == state.currentSessionId }
+            }
+        }
 
         // 悬浮顶栏：独立覆盖层，头像/胶囊的点击是 tap，不会被根容器的横向拖动手势吞掉；
         // statusBarsPadding 给系统状态栏留出空间（MainActivity 是 edge-to-edge）
@@ -1109,12 +1115,26 @@ fun ChatReplicaScreen(
                 actions.onNewSession()
             },
             onInviteClick = {
+                // 三点不再展开右侧栏：只保留原「邀请/更多」动作转发，二级菜单由 TopBar 内部弹出。
+                showSidebar = false
+                actions.onInviteClick()
+                onInviteClick()
+            },
+            sessionId = state.currentSessionId,
+            sessionTitle = currentSession?.title.orEmpty(),
+            sessionPinned = currentSession?.pinned ?: false,
+            sessionArchived = currentSession?.archived ?: false,
+            onSessionPinToggle = { actions.onSessionPinToggle(state.currentSessionId) },
+            onSessionRename = { title -> actions.onSessionRename(state.currentSessionId, title) },
+            onSessionArchive = { actions.onSessionArchive(state.currentSessionId) },
+            onOpenFiles = {
+                // 「文件」仍是右侧栏内的文件页：从二级菜单选择后再展开右侧栏并直接落到文件页
                 showSidebar = false
                 showRightSidebar = true
                 animateOffsetTo(-rightSidebarWidthPx)
-                actions.onInviteClick()
-                onInviteClick()
-            }
+                actions.onTopBarOpenFiles()
+            },
+            onShowScreen = { actions.onTopBarShowScreen() },
         )
 
         // 顶部居中的 bot 形象模块：只在 BOT 模式渲染（2026-12-02 按需求移除标准模式显示）：

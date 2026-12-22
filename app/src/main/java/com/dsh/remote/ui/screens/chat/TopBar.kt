@@ -21,21 +21,39 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,7 +65,7 @@ private val TopBarButtonSize: androidx.compose.ui.unit.Dp = 52.dp
 
 /**
  * 悬浮顶栏：左菜单 + 中间连接状态胶囊提示（正在连接中 / 连接成功 / 异常可重连）+ 右上角胶囊
- * （标准模式：左新建会话 / 右三点展开侧边栏；BOT 模式：虚拟屏幕入口）。
+ * （标准模式：左新建会话 / 右三点展开会话二级菜单；BOT 模式：虚拟屏幕入口）。
  */
 @Composable
 internal fun ReplicaTopBar(
@@ -68,7 +86,20 @@ internal fun ReplicaTopBar(
     onMenuClick: () -> Unit,
     onNewSessionClick: () -> Unit = {},
     onInviteClick: () -> Unit,
+    // 当前会话上下文：三点二级菜单（置顶 / 重命名 / 复制会话串 ID / 归档）需要
+    sessionId: String = "",
+    sessionTitle: String = "",
+    sessionPinned: Boolean = false,
+    sessionArchived: Boolean = false,
+    onSessionPinToggle: () -> Unit = {},
+    onSessionRename: (String) -> Unit = {},
+    onSessionArchive: () -> Unit = {},
+    onOpenFiles: () -> Unit = {},
+    onShowScreen: () -> Unit = {},
 ) {
+    // 重命名弹窗状态放在顶栏作用域：菜单行和弹窗都在这里，避免局部 lambda 状态作用域错位
+    var renameOpen by remember { mutableStateOf(false) }
+    var renameText by remember { mutableStateOf(sessionTitle) }
     Box(modifier = modifier.fillMaxWidth().height(TopBarButtonSize)) {
         IconButton(
             onClick = onMenuClick,
@@ -202,11 +233,17 @@ internal fun ReplicaTopBar(
                         modifier = Modifier.size(20.dp),
                     )
                 }
+                val clipboard = LocalClipboardManager.current
+                val context = LocalContext.current
+                var moreMenuOpen by remember { mutableStateOf(false) }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(width = TopBarButtonSize, height = TopBarButtonSize)
-                        .clickable(onClick = onInviteClick),
+                        .clickable {
+                            moreMenuOpen = true
+                            onInviteClick()
+                        },
                 ) {
                     Icon(
                         imageVector = Icons.Filled.MoreHoriz,
@@ -214,8 +251,137 @@ internal fun ReplicaTopBar(
                         tint = TextWhite,
                         modifier = Modifier.size(24.dp),
                     )
+
+                    // 右上角三点二级菜单：文件 / 显示屏幕 / 置顶 / 重命名 / 复制会话串 ID / 归档
+                    DropdownMenu(
+                        expanded = moreMenuOpen,
+                        onDismissRequest = { moreMenuOpen = false },
+                        containerColor = SurfaceWhite,
+                        shape = RoundedCornerShape(16.dp),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier.width(188.dp),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("文件", color = TextWhite, fontSize = 14.sp) },
+                            leadingIcon = {
+                                Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = TextWhite, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                moreMenuOpen = false
+                                onOpenFiles()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("显示屏幕", color = TextWhite, fontSize = 14.sp) },
+                            leadingIcon = {
+                                Icon(Icons.Filled.DesktopWindows, contentDescription = null, tint = TextWhite, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                moreMenuOpen = false
+                                onShowScreen()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (sessionPinned) "取消置顶" else "置顶",
+                                    color = TextWhite,
+                                    fontSize = 14.sp,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.PushPin,
+                                    contentDescription = null,
+                                    tint = if (sessionPinned) LinkBlue else TextWhite,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                moreMenuOpen = false
+                                onSessionPinToggle()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("重命名", color = TextWhite, fontSize = 14.sp) },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Edit, contentDescription = null, tint = TextWhite, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                moreMenuOpen = false
+                                renameText = sessionTitle
+                                renameOpen = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("复制对话串 ID", color = TextWhite, fontSize = 14.sp) },
+                            leadingIcon = {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = TextWhite, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                moreMenuOpen = false
+                                if (sessionId.isNotBlank()) {
+                                    clipboard.setText(AnnotatedString(sessionId))
+                                    android.widget.Toast
+                                        .makeText(context, "会话串 ID 已复制", android.widget.Toast.LENGTH_SHORT)
+                                        .show()
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (sessionArchived) "取消归档" else "归档",
+                                    color = Color(0xFFEF4444),
+                                    fontSize = 14.sp,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (sessionArchived) Icons.Filled.Unarchive else Icons.Filled.Archive,
+                                    contentDescription = null,
+                                    tint = Color(0xFFEF4444),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                moreMenuOpen = false
+                                onSessionArchive()
+                            },
+                        )
+                    }
                 }
             }
         }
+    }
+
+    // 二级菜单里的重命名会话弹窗：确认后回传给当前会话动作
+    if (renameOpen) {
+        AlertDialog(
+            onDismissRequest = { renameOpen = false },
+            containerColor = SurfaceWhite,
+            titleContentColor = TextWhite,
+            textContentColor = TextWhite,
+            title = { Text("重命名会话", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val next = renameText.trim()
+                    if (next.isNotBlank() && sessionId.isNotBlank()) onSessionRename(next)
+                    renameOpen = false
+                }) { Text("保存", color = LinkBlue) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameOpen = false }) { Text("取消", color = TextGray) }
+            },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    label = { Text("会话名称") },
+                    modifier = Modifier.width(260.dp),
+                )
+            },
+        )
     }
 }

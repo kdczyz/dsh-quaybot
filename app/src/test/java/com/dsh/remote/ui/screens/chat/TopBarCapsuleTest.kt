@@ -6,6 +6,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.height as dpHeight
 import androidx.compose.ui.unit.width as dpWidth
@@ -73,6 +74,14 @@ class TopBarCapsuleTest {
 
         composeRule.onNodeWithContentDescription("更多").performClick()
         assertEquals(1, moreClicks)
+
+        // 三点不再展开右侧栏，改为顶栏内弹出二级菜单（文件 / 显示屏幕 / 会话动作）
+        composeRule.onNodeWithText("文件").assertIsDisplayed()
+        composeRule.onNodeWithText("显示屏幕").assertIsDisplayed()
+        composeRule.onNodeWithText("置顶").assertIsDisplayed()
+        composeRule.onNodeWithText("重命名").assertIsDisplayed()
+        composeRule.onNodeWithText("复制对话串 ID").assertIsDisplayed()
+        composeRule.onNodeWithText("归档").assertIsDisplayed()
     }
 
     @Test

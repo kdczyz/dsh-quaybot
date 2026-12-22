@@ -164,6 +164,8 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
     // 左右侧栏是否展开也提升到宿主层：即使主界面在加载分支切换时被重新挂载，也保持用户刚打开的页面。
     var leftSidebarOpen by remember { mutableStateOf(false) }
     var rightSidebarOpen by remember { mutableStateOf(false) }
+    // 顶栏三点菜单里的「文件」：提升到宿主层，actions 长命闭包与已连接分支 overlay 都能访问。
+    var topBarHomeFilesOpen by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showPermissionPicker by remember { mutableStateOf(false) }
     var showFeedbackDialog by remember { mutableStateOf(false) }
@@ -676,12 +678,28 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
         val dataSource = remember(live) { GatewayChatReplicaDataSource(live, scope) }
         val latestSummaries by rememberUpdatedState(summaries)
         val latestWorkspaceState by rememberUpdatedState(workspaceState)
+        // actions 是稳定闭包；BOT 模式快照要读最新值，避免主屏幕信息停留在旧对象
+        val latestBotModeState by rememberUpdatedState(botModeState)
         // 稳定 actions 实例，避免流式输出或重绘导致 ChatReplicaScreen 无谓整屏重组
         val actions = remember(live, vm) {
             val reloadSessions: () -> Unit = { scope.launch { delay(1200); sessionsVersion++ } }
             object : ChatReplicaActions {
                 override fun onMenuClick() {}
                 override fun onInviteClick() {}
+                override fun onTopBarOpenFiles() {
+                    topBarHomeFilesOpen = true
+                }
+                override fun onTopBarShowScreen() {
+                    val info = vm.hostScreenInfo ?: latestBotModeState?.hostScreen
+                    if (info?.enabled != true) {
+                        vm.setHostScreenEnabled(true)
+                        vm.refreshHostScreenState()
+                    }
+                    com.dsh.remote.ui.screens.chat.HostScreenPipController.openInApp()
+                    vm.openHostScreenWs()
+                    vm.setHostScreenStreamPaused(false)
+                    if (vm.hostScreenStreamState.takenOver) vm.releaseHostScreen()
+                }
                 override fun onAvatarClick() {}
                 override fun onNameClick() {}
                 override fun onInputChange(text: String) { input = text }
@@ -1131,11 +1149,14 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
         )
         var botTerminalOpen by remember { mutableStateOf(false) }
         var botHomeFilesOpen by remember { mutableStateOf(false) }
+        // 兼容旧的右栏内文件入口；顶栏菜单打开时写入同一个布尔，overlay 用 OR 合并展示。
         var hostHomeFilesOpen by remember(live.entryId) { mutableStateOf(false) }
+        val homeFilesOverlayOpen = hostHomeFilesOpen || topBarHomeFilesOpen
         // 标准模式远程文件同样挂在右侧侧栏内；侧栏收起 / 切到 BOT 模式 / 换主机时退出文件页。
         LaunchedEffect(selectedMode, rightSidebarOpen, live.entryId) {
             if (selectedMode != ChatMode.HARNESS || !rightSidebarOpen) {
                 hostHomeFilesOpen = false
+                topBarHomeFilesOpen = false
             }
         }
         // BOT 模式右侧边栏展开时，根背板同步使用当前 BOT 的专属配色（与侧边栏同一套色板）。
@@ -1329,7 +1350,7 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
                     )
                 } else {
                     AnimatedContent(
-                        targetState = hostHomeFilesOpen,
+                        targetState = homeFilesOverlayOpen,
                         transitionSpec = { sidebarOverlayContentTransform(targetState) },
                         modifier = Modifier.fillMaxSize(),
                         label = "standardSidebarHomeFilesOverlay",
@@ -1350,7 +1371,10 @@ fun GatewayApp(vm: GatewayViewModel = viewModel()) {
                                 onOpenDownloaded = { key -> vm.openDownloadedFile(key) },
                                 onCancelDownload = { key -> vm.cancelDownloadTask(key) },
                                 onOpenDownloadDirectory = { vm.openDownloadDirectory() },
-                                onBack = { hostHomeFilesOpen = false },
+                                onBack = {
+                                    hostHomeFilesOpen = false
+                                    topBarHomeFilesOpen = false
+                                },
                             )
                         } else {
                             ReplicaRightSidebar(
