@@ -2,6 +2,7 @@ package com.dsh.remote.ssh
 
 import com.dsh.remote.SshKeyStore
 import com.jcraft.jsch.ChannelExec
+import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,78 @@ import kotlinx.coroutines.withContext
  * - stdout/stderr 全量收集（有上限），超时强制关 channel。
  */
 class SshSession private constructor(val session: Session) {
+
+    /** 长驻 SSH 命令通道：用于 stdio JSON-RPC / proxy 进程。 */
+    class ExecStream(
+        private val channel: ChannelExec,
+        val input: java.io.InputStream,
+        val output: java.io.OutputStream,
+    ) : java.io.Closeable {
+        override fun close() {
+            runCatching { output.close() }
+            runCatching { input.close() }
+            runCatching { channel.disconnect() }
+        }
+    }
+
+    /** 交互式 PTY 终端通道（供 Codex / Antigravity 右侧终端子页使用，支持 SSH 与网关两种后端）。 */
+    class PtyShell private constructor(
+        val input: java.io.InputStream,
+        val output: java.io.OutputStream,
+        private val onResize: (Int, Int) -> Unit,
+        private val connectedCheck: () -> Boolean,
+        private val onClose: () -> Unit,
+    ) : java.io.Closeable {
+        constructor(
+            channel: ChannelShell,
+            input: java.io.InputStream,
+            output: java.io.OutputStream,
+        ) : this(
+            input = input,
+            output = output,
+            onResize = { cols, rows ->
+                try {
+                    channel.setPtySize(cols, rows, 0, 0)
+                } catch (_: Throwable) {
+                }
+            },
+            connectedCheck = {
+                try {
+                    channel.isConnected && !channel.isClosed
+                } catch (_: Throwable) {
+                    false
+                }
+            },
+            onClose = {
+                try {
+                    channel.disconnect()
+                } catch (_: Throwable) {
+                }
+            },
+        )
+
+        fun resize(cols: Int, rows: Int) {
+            onResize(cols.coerceIn(20, 400), rows.coerceIn(8, 200))
+        }
+
+        val isConnected: Boolean get() = connectedCheck()
+
+        override fun close() {
+            runCatching { output.close() }
+            runCatching { input.close() }
+            runCatching { onClose() }
+        }
+
+        companion object {
+            fun custom(
+                input: java.io.InputStream,
+                output: java.io.OutputStream,
+                onResize: (Int, Int) -> Unit = { _, _ -> },
+                isConnected: () -> Boolean = { true },
+                onClose: () -> Unit = {},
+            ): PtyShell = PtyShell(input, output, onResize, isConnected, onClose)
+        }
+    }
 
     data class ExecResult(val exitCode: Int?, val stdout: String, val stderr: String) {
         val ok: Boolean get() = exitCode == 0
@@ -164,6 +237,23 @@ class SshSession private constructor(val session: Session) {
         }
     }
 
+    /** 启动长驻远端进程，保持 stdin/stdout 双向流。调用方负责读取 stdout 与关闭通道。 */
+    suspend fun openExecStream(script: String): ExecStream = withContext(Dispatchers.IO) {
+        val ch = session.openChannel("exec") as ChannelExec
+        ch.setCommand(RemoteShell.loginShell(script))
+        ch.setPty(false)
+        // 关键：不接本地 System.in，否则 JSch 会把本地 stdin 的 EOF 立即发给远端，
+        // 导致 `agy acp` 等 stdio 服务在 initialized 后立刻退出。
+        ch.setInputStream(null)
+        val err = java.io.ByteArrayOutputStream()
+        ch.setErrStream(err)
+        // 先取流再 connect，避免进程启动瞬间的输出丢失
+        val input = ch.inputStream
+        val output = ch.outputStream
+        ch.connect(15_000)
+        ExecStream(ch, input, output)
+    }
+
     /**
      * 启动脚本专用：后台子进程不释放会话时也要能正常返回。
      * dsh-Go 用 `runBootstrap` 区分；这里用「不等待 exitStatus」+ 较长静默窗口实现。
@@ -247,6 +337,133 @@ class SshSession private constructor(val session: Session) {
 
     /** SSH 会话是否仍可用（jsch Session 未断开）。 */
     fun isAlive(): Boolean = runCatching { session.isConnected }.getOrDefault(false)
+
+    /**
+     * 通过 SSH exec 通道的二进制 stdin 上传文件到 `$HOME/<relativeDir>/<fileName>`（无 base64 膨胀）。
+     * 成功后返回远端文件的实际绝对路径。
+     */
+    suspend fun uploadFile(
+        relativeDir: String,
+        fileName: String,
+        bytes: ByteArray,
+        timeoutMs: Long = 120_000,
+    ): String = withContext(Dispatchers.IO) {
+        val cleanDir = relativeDir.trim().trim('/')
+        val safeDir = RemoteShell.shQuote(cleanDir)
+        val safeFile = RemoteShell.shQuote(fileName)
+        val script = buildString {
+            appendLine("umask 077")
+            appendLine("DIR=\"\$HOME/\"$safeDir")
+            appendLine("mkdir -p \"\$DIR\" || exit 1")
+            appendLine("chmod 700 \"\$DIR\" 2>/dev/null || true")
+            appendLine("DEST=\"\$DIR/\"$safeFile")
+            appendLine("cat > \"\$DEST\" || exit 2")
+            appendLine("chmod 600 \"\$DEST\" 2>/dev/null || true")
+            appendLine("RESOLVED_DIR=\"\$(cd \"\$DIR\" 2>/dev/null && pwd -P)\" || RESOLVED_DIR=\"\$DIR\"")
+            appendLine("printf 'QUAY_UPLOAD_OK %s/%s\\n' \"\$RESOLVED_DIR\" $safeFile")
+        }
+        val ch = session.openChannel("exec") as ChannelExec
+        val out = java.io.ByteArrayOutputStream()
+        val err = java.io.ByteArrayOutputStream()
+        try {
+            ch.setCommand(RemoteShell.loginShell(script))
+            ch.setPty(false)
+            ch.setOutputStream(out)
+            ch.setErrStream(err)
+            val stdin = ch.outputStream
+            ch.connect(15_000)
+            var offset = 0
+            val chunkSize = 32 * 1024
+            while (offset < bytes.size) {
+                val len = minOf(chunkSize, bytes.size - offset)
+                stdin.write(bytes, offset, len)
+                offset += len
+            }
+            stdin.flush()
+            stdin.close()
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (!ch.isClosed && System.currentTimeMillis() < deadline) Thread.sleep(40)
+            if (!ch.isClosed) {
+                throw IllegalStateException("上传附件超时")
+            }
+            val stdoutText = out.toString("UTF-8")
+            val stderrText = err.toString("UTF-8")
+            val uploaded = stdoutText.lineSequence()
+                .firstOrNull { it.startsWith("QUAY_UPLOAD_OK ") }
+                ?.removePrefix("QUAY_UPLOAD_OK ")
+                ?.trim()
+            if (ch.exitStatus != 0 || uploaded.isNullOrBlank()) {
+                val detail = (stderrText.ifBlank { stdoutText }).trim().take(240)
+                throw IllegalStateException(
+                    if (detail.isNotBlank()) "上传附件失败：$detail" else "上传附件失败（exit=${ch.exitStatus}）",
+                )
+            }
+            uploaded
+        } finally {
+            runCatching { ch.disconnect() }
+        }
+    }
+
+    /** 启动交互式 PTY 终端会话（xterm-256color）。 */
+    suspend fun openPtyShell(cols: Int = 80, rows: Int = 24, cwd: String? = null): PtyShell =
+        withContext(Dispatchers.IO) {
+            val ch = session.openChannel("shell") as ChannelShell
+            ch.setPty(true)
+            ch.setPtyType("xterm-256color", cols.coerceIn(20, 400), rows.coerceIn(8, 200), 0, 0)
+            val input = ch.inputStream
+            val output = ch.outputStream
+            ch.connect(15_000)
+            if (!cwd.isNullOrBlank()) {
+                runCatching {
+                    val cmd = "cd ${RemoteShell.shQuote(cwd)} 2>/dev/null; clear\n"
+                    output.write(cmd.toByteArray(Charsets.UTF_8))
+                    output.flush()
+                }
+            }
+            PtyShell(ch, input, output)
+        }
+
+    /** 通过 SSH exec 通道下载远端文件原始字节（带上限保护，避免 OOM）。 */
+    suspend fun downloadFile(
+        remotePath: String,
+        maxBytes: Int = 10 * 1024 * 1024,
+        timeoutMs: Long = 60_000,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val safePath = RemoteShell.shQuote(remotePath.trim())
+        val script = "if [ ! -f $safePath ]; then exit 2; fi; head -c ${maxBytes + 1} $safePath"
+        val ch = session.openChannel("exec") as ChannelExec
+        val err = java.io.ByteArrayOutputStream()
+        try {
+            ch.setCommand(RemoteShell.loginShell(script))
+            ch.setPty(false)
+            ch.setInputStream(null)
+            ch.setErrStream(err)
+            val input = ch.inputStream
+            ch.connect(15_000)
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(32 * 1024)
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (n > 0) {
+                    if (out.size() + n > maxBytes) {
+                        throw IllegalStateException("文件超过大小上限（${maxBytes / (1024 * 1024)} MB）")
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            while (!ch.isClosed && System.currentTimeMillis() < deadline) Thread.sleep(20)
+            if (!ch.isClosed) throw IllegalStateException("读取远端文件超时")
+            if (ch.exitStatus != 0) {
+                val detail = err.toString("UTF-8").trim().take(200)
+                throw IllegalStateException(if (detail.isNotBlank()) "读取远端文件失败：$detail" else "文件不存在或无权读取")
+            }
+            out.toByteArray()
+        } finally {
+            runCatching { ch.disconnect() }
+        }
+    }
 
     fun disconnect() {
         runCatching { session.disconnect() }

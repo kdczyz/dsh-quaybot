@@ -38,6 +38,21 @@ class ChatScrollBottomTest {
         assertFalse(isInvertedListAtLatest(firstVisibleIndex = 6, firstVisibleOffsetPx = 12, thresholdPx = 56))
     }
 
+    // ---- 正向列表（Codex / Antigravity）：是否停在底部最新端 ----
+
+    @Test
+    fun forwardListAtBottomOrEmptyCountsAsLatest() {
+        assertTrue(isForwardListAtLatest(0, -1, 0, 1000, canScrollForward = false, thresholdPx = 56))
+        assertTrue(isForwardListAtLatest(10, 9, 980, 1000, canScrollForward = false, thresholdPx = 56))
+        assertTrue(isForwardListAtLatest(10, 9, 1040, 1000, canScrollForward = true, thresholdPx = 56))
+    }
+
+    @Test
+    fun forwardListScrolledUpIsNotLatest() {
+        assertFalse(isForwardListAtLatest(10, 9, 1057, 1000, canScrollForward = true, thresholdPx = 56))
+        assertFalse(isForwardListAtLatest(10, 6, 900, 1000, canScrollForward = true, thresholdPx = 56))
+    }
+
     // ---- 窗口化：进会话只拍平最新一段 ----
 
     @Test

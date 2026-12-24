@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import com.dsh.remote.gateway.DshCards
 import com.dsh.remote.gateway.LiveSession
+import com.dsh.remote.gateway.RemoteIslandActionHandler
 import com.dsh.remote.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,8 @@ object IslandActionReceiver {
 
     /** 由 GatewayViewModel 在 activeLive 就绪时注入。 */
     @Volatile var liveProvider: () -> LiveSession? = { null }
+    /** 由 GatewayViewModel 注入的多态远端动作分发器（Codex / Antigravity 一键审批/回答/停止）。 */
+    @Volatile var remoteActionHandlerProvider: () -> RemoteIslandActionHandler? = { null }
     /** 由 GatewayViewModel 注入，用于跨会话打开深链。 */
     @Volatile var openSession: (String) -> Unit = {}
     /** 岛被划掉时通知发布器进入冷却。 */
@@ -62,7 +65,9 @@ class IslandActionBroadcastReceiver : BroadcastReceiver() {
             return
         }
 
-        val live = IslandActionReceiver.liveProvider() ?: run {
+        val remoteHandler = IslandActionReceiver.remoteActionHandlerProvider()
+        val live = IslandActionReceiver.liveProvider()
+        if (remoteHandler == null && live == null) {
             openApp(context, sid)
             return
         }
@@ -71,26 +76,35 @@ class IslandActionBroadcastReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                when (op) {
-                    "approve" -> if (eventId.isNotBlank()) live.respondApproval(eventId, true)
-                    "deny" -> if (eventId.isNotBlank()) live.respondApproval(eventId, false)
-                    "answer" -> {
-                        val card = live.cardsFlow.value.firstOrNull { it.callId == callId }
-                        val q = card?.questions?.firstOrNull { it.id == questionId }
-                            ?: card?.questions?.firstOrNull()
-                        if (card != null && q != null) {
-                            val selected = if (optionIndex in q.options.indices) {
-                                listOf(q.options[optionIndex].label)
-                            } else emptyList()
-                            val answer = DshCards.AnswerItem(
-                                id = q.id,
-                                selected = selected,
-                                custom = if (selected.isEmpty()) null else null,
-                            )
-                            live.answerQuestion(callId, listOf(answer))
-                        }
+                if (remoteHandler != null) {
+                    when (op) {
+                        "approve" -> remoteHandler.handleApprove(eventId, approved = true)
+                        "deny" -> remoteHandler.handleApprove(eventId, approved = false)
+                        "answer" -> remoteHandler.handleAnswer(callId, questionId, optionIndex)
+                        "stop" -> remoteHandler.handleStop(sid)
                     }
-                    "stop" -> if (sid.isBlank() || sid == live.sessionId) live.cancel()
+                } else if (live != null) {
+                    when (op) {
+                        "approve" -> if (eventId.isNotBlank()) live.respondApproval(eventId, true)
+                        "deny" -> if (eventId.isNotBlank()) live.respondApproval(eventId, false)
+                        "answer" -> {
+                            val card = live.cardsFlow.value.firstOrNull { it.callId == callId }
+                            val q = card?.questions?.firstOrNull { it.id == questionId }
+                                ?: card?.questions?.firstOrNull()
+                            if (card != null && q != null) {
+                                val selected = if (optionIndex in q.options.indices) {
+                                    listOf(q.options[optionIndex].label)
+                                } else emptyList()
+                                val answer = DshCards.AnswerItem(
+                                    id = q.id,
+                                    selected = selected,
+                                    custom = null,
+                                )
+                                live.answerQuestion(callId, listOf(answer))
+                            }
+                        }
+                        "stop" -> if (sid.isBlank() || sid == live.sessionId) live.cancel()
+                    }
                 }
             } finally {
                 pending.finish()

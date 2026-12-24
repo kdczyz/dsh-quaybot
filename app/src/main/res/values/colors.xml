@@ -1,0 +1,4 @@
+<resources>
+    <!-- 浅色模式启动画面：参考图的深炭黑 -->
+    <color name="launch_bg">#FF191919</color>
+</resources>

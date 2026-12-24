@@ -163,6 +163,8 @@ sequenceDiagram
 
 - **桌面级 Agent 对话与控制面**：会话文件夹、置顶、归档、本地加密缓存 `0ms` 秒开；流式回复、可调思考强度（Thinking Effort）、代码 Diff 与交付物卡片、运行中 **插话（Interject）/ 排队（Queue）** 双通道输入、`/` 斜杠指令与 Skill 浮层。
 - **手机本机自托管 DSH**：支持在非 Root 手机上通过 PRoot + Ubuntu/Node 分层整包（支持大陆多镜像源自动回退 + SHA-256 校验）直接运行本机 DSH，并可选按需授权无障碍/通知读取等非 Root 控机 MCP 工具。
+- **Codex 远程 CLI（SSH）**：在「添加主机 → Codex 远程 CLI」填写 SSH 凭证即可连接远端 `codex app-server`；客户端自动探测并幂等拉起远端 app-server、经 SSH 回环转发建立 JSON-RPC/WebSocket 连接，复用远端 Codex 登录态与线程。支持在高级选项配置远端模型目录与推理档位、项目工作区/CWD 会话分组，以及启动 app-server 时注入 `KEY=VALUE` 环境变量（如模型提供商要求的 `MEAPI_API_KEY`）。会话页面沿用 DSH 链接会话的同一套聊天界面，在其上增加 Codex 数据源/动作适配（流式回复、工具输出、执行/文件修改审批、左侧历史会话与主机切换）。需要远端 Codex CLI 支持 `app-server --listen ws://` 与 `--ws-auth capability-token`。
+- **Antigravity 远程 CLI（SSH + ACP）**：在「添加主机 → Antigravity 远程 CLI」填写 SSH 凭证即可经 SSH 长驻通道启动远端 `agy acp`（Agent Client Protocol stdio）。复用统一聊天页与工作轨迹过程组，支持远端会话列表/CWD 分组、历史会话回放、模型与执行模式切换、工具调用审批；需要远端已安装 Antigravity CLI（`agy`）并先执行 `agy login`。
 - **通知、流体云与自动更新**：
   - 轻量前台保活服务（`DshKeepAliveService`）防止熄屏断联，支持任务完成/中断/报错/审批/提问与 BOT 待办分级推送；适配 Android 16 / ColorOS 流体云实况胶囊；
   - 内置 **GitHub Releases 客户端更新检查模块**（`update/`），启动与后台周期自动检测最新发布包，发现新版即推送系统通知并弹出应用内更新框，支持镜像加速下载、APK 魔数/SHA-256 校验与一键调起安装。

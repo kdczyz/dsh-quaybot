@@ -1,6 +1,10 @@
 package com.dsh.remote.gateway
 
 import android.content.Context
+import com.dsh.remote.antigravity.AntigravityAcpClient
+import com.dsh.remote.antigravity.AntigravityConnectClient
+import com.dsh.remote.antigravity.AntigravityLanguageServerNotFoundException
+import com.dsh.remote.codex.CodexClient
 import com.dsh.remote.localdsh.LocalDshEnvironment
 import com.dsh.remote.localdsh.LocalDshPaths
 import com.dsh.remote.localdsh.LocalDshRuntime
@@ -14,6 +18,8 @@ import com.dsh.remote.ssh.SshTunnelConnector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 /**
  * 分层 Test（学 Hermes：Test checks HTTP and WebSocket legs；逐腿呈现）。
@@ -110,6 +116,126 @@ class ConnectionTester {
             legs += Leg.Step("异常", false, listOfNotNull(e.message, (e as? SshTunnelConnector.SshTunnelException)?.detail).joinToString(" | ").ifEmpty { e.javaClass.simpleName })
             connector.close()
             TestReport(legs, false).also { _lastReport.value = it }
+        }
+    }
+
+    /** Codex 桌面/远程诊断：支持 QuayRemote 网关 4 腿诊断与 SSH 5 腿诊断。 */
+    suspend fun testCodex(
+        entry: GatewayEntry,
+        gatewayProviderFactory: ((GatewayEntry) -> RemoteGatewaySessionProvider)? = null,
+    ): TestReport = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val legs = mutableListOf<Leg>()
+        val isGw = entry.isGatewayRemoteTransport()
+        val client = CodexClient(entry, object : CodexClient.Listener {
+            override fun onNotification(method: String, params: JsonObject) {}
+            override fun onServerRequest(requestId: JsonElement, method: String, params: JsonObject) {}
+            override fun onDisconnected(reason: String) {}
+        }, gatewayProviderFactory)
+        var lastProgress = CodexClient.ConnectProgress()
+        try {
+            val info = client.connect { p -> lastProgress = p }
+            if (isGw) {
+                legs += Leg.Step("1. 网关路由与 E2EE 握手", true, lastProgress.tunnelDetail.ifBlank { info.transportMode.label })
+                legs += Leg.Step("2. 宿主机 Codex 能力探测", true, lastProgress.daemonDetail.ifBlank { info.codexBin })
+                legs += Leg.Step("3. E2EE WebSocket 隧道", true, "/__dsh/ws → /__agent/codex/rpc 已建立")
+                val models = runCatching { client.listModels() }.getOrDefault(emptyList())
+                val threads = runCatching { client.listThreads(includeArchived = false) }.getOrDefault(emptyList())
+                legs += Leg.Step("4. JSON-RPC 握手与目录", true, "${info.userAgent.ifBlank { "initialize 成功" }} · ${models.size} 模型 / ${threads.size} 会话")
+            } else {
+                legs += Leg.Step("1. SSH 认证", true, entry.sshHost)
+                legs += Leg.Step("2. 远端 Codex 定位", true, "${info.codexBin} (${info.version.ifBlank { "已就绪" }})")
+                legs += Leg.Step("3. 桌面共享守护进程", true, lastProgress.daemonDetail.ifBlank { info.transportMode.label })
+                legs += Leg.Step("4. 代理隧道与 WS", true, lastProgress.tunnelDetail.ifBlank { info.transportMode.label })
+                val models = runCatching { client.listModels() }.getOrDefault(emptyList())
+                val threads = runCatching { client.listThreads(includeArchived = false) }.getOrDefault(emptyList())
+                legs += Leg.Step("5. JSON-RPC 握手与目录", true, "${info.userAgent.ifBlank { "initialize 成功" }} · ${models.size} 模型 / ${threads.size} 会话")
+            }
+            TestReport(legs, true).also { _lastReport.value = it }
+        } catch (e: Exception) {
+            if (isGw) {
+                if (lastProgress.tunnelDetail.isNotBlank()) legs += Leg.Step("1. 网关路由与 E2EE 握手", true, lastProgress.tunnelDetail)
+                if (lastProgress.daemonDetail.isNotBlank()) legs += Leg.Step("2. 宿主机 Codex 能力探测", true, lastProgress.daemonDetail)
+            } else {
+                if (lastProgress.sshAuthenticated) legs += Leg.Step("1. SSH 认证", true, entry.sshHost)
+                if (lastProgress.codexBin.isNotBlank()) legs += Leg.Step("2. 远端 Codex 定位", true, "${lastProgress.codexBin} (${lastProgress.codexVersion})")
+                if (lastProgress.daemonDetail.isNotBlank()) legs += Leg.Step("3. 桌面共享守护进程", true, lastProgress.daemonDetail)
+                if (lastProgress.tunnelDetail.isNotBlank()) legs += Leg.Step("4. 代理隧道与 WS", true, lastProgress.tunnelDetail)
+            }
+            legs += Leg.Step("诊断失败", false, e.message ?: e.javaClass.simpleName)
+            TestReport(legs, false).also { _lastReport.value = it }
+        } finally {
+            client.close()
+        }
+    }
+
+    /** Antigravity 桌面/远程诊断：支持 QuayRemote 网关 4 腿诊断与 SSH 5 腿诊断（SSH 模式下无 LS 自动诊断 ACP 降级）。 */
+    suspend fun testAntigravity(
+        entry: GatewayEntry,
+        gatewayProviderFactory: ((GatewayEntry) -> RemoteGatewaySessionProvider)? = null,
+    ): TestReport = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val legs = mutableListOf<Leg>()
+        val isGw = entry.isGatewayRemoteTransport()
+        val cc = AntigravityConnectClient(entry, gatewayProviderFactory)
+        var lastProgress = AntigravityConnectClient.ConnectProgress()
+        try {
+            val info = cc.connect { p -> lastProgress = p }
+            if (isGw) {
+                legs += Leg.Step("1. 网关路由与 E2EE 握手", true, lastProgress.tunnelDetail.ifBlank { info.transportMode.label })
+                legs += Leg.Step("2. 宿主机 Antigravity 探测", true, lastProgress.discoveryDetail.ifBlank { info.transportMode.label })
+                legs += Leg.Step("3. 本地 CSRF 注入与 RPC", true, lastProgress.authDetail.ifBlank { "已通过" })
+                val sessions = runCatching { cc.listSessions() }.getOrDefault(emptyList())
+                val models = runCatching { cc.listModels() }.getOrDefault(emptyList())
+                legs += Leg.Step("4. ConnectRPC 会话与模型", true, "读取到 ${sessions.size} 个会话 / ${models.size} 个模型")
+            } else {
+                legs += Leg.Step("1. SSH 认证", true, entry.sshHost)
+                legs += Leg.Step("2. 桌面 language_server 发现", true, lastProgress.discoveryDetail.ifBlank { info.transportMode.label })
+                legs += Leg.Step("3. SSH 转发与 /healthz", true, lastProgress.tunnelDetail.ifBlank { "127.0.0.1:${info.httpPort}" })
+                legs += Leg.Step("4. CSRF 与登录鉴权", true, lastProgress.authDetail.ifBlank { "已通过" })
+                val sessions = runCatching { cc.listSessions() }.getOrDefault(emptyList())
+                val models = runCatching { cc.listModels() }.getOrDefault(emptyList())
+                legs += Leg.Step("5. ConnectRPC 会话与模型", true, "读取到 ${sessions.size} 个会话 / ${models.size} 个模型")
+            }
+            TestReport(legs, true).also { _lastReport.value = it }
+        } catch (noLs: AntigravityLanguageServerNotFoundException) {
+            cc.close()
+            if (isGw) {
+                legs += Leg.Step("宿主机 Antigravity 探测", false, noLs.message ?: "未检测到 Antigravity language_server")
+                return@withContext TestReport(legs, false).also { _lastReport.value = it }
+            }
+            legs += Leg.Step("1. SSH 认证", true, entry.sshHost)
+            legs += Leg.Step("2. 桌面 language_server 发现", true, "远端未安装桌面版，切换 ACP 降级检测")
+            val acp = AntigravityAcpClient(entry, object : AntigravityAcpClient.Listener {
+                override fun onNotification(method: String, params: JsonObject) {}
+                override fun onServerRequest(requestId: JsonElement, method: String, params: JsonObject) {}
+                override fun onDisconnected(reason: String) {}
+            })
+            try {
+                val info = acp.connect()
+                legs += Leg.Step("3. ACP initialize（降级）", true, "${info.agentName} ${info.version}".trim())
+                val sessions = acp.listSessions()
+                legs += Leg.Step("4. 会话列表（降级）", true, "读取到 ${sessions.size} 个远端会话")
+                TestReport(legs, true).also { _lastReport.value = it }
+            } catch (acpErr: Exception) {
+                legs += Leg.Step("ACP 降级失败", false, acpErr.message ?: acpErr.javaClass.simpleName)
+                TestReport(legs, false).also { _lastReport.value = it }
+            } finally {
+                acp.close()
+            }
+        } catch (e: Exception) {
+            if (isGw) {
+                if (lastProgress.tunnelDetail.isNotBlank()) legs += Leg.Step("1. 网关路由与 E2EE 握手", true, lastProgress.tunnelDetail)
+                if (lastProgress.discoveryDetail.isNotBlank()) legs += Leg.Step("2. 宿主机 Antigravity 探测", true, lastProgress.discoveryDetail)
+                if (lastProgress.authDetail.isNotBlank()) legs += Leg.Step("3. 本地 CSRF 注入与 RPC", true, lastProgress.authDetail)
+            } else {
+                if (lastProgress.sshAuthenticated) legs += Leg.Step("1. SSH 认证", true, entry.sshHost)
+                if (lastProgress.discoveryDetail.isNotBlank()) legs += Leg.Step("2. 桌面 language_server 发现", true, lastProgress.discoveryDetail)
+                if (lastProgress.tunnelDetail.isNotBlank()) legs += Leg.Step("3. SSH 转发与 /healthz", true, lastProgress.tunnelDetail)
+                if (lastProgress.authDetail.isNotBlank()) legs += Leg.Step("4. CSRF 与登录鉴权", true, lastProgress.authDetail)
+            }
+            legs += Leg.Step("诊断失败", false, e.message ?: e.javaClass.simpleName)
+            TestReport(legs, false).also { _lastReport.value = it }
+        } finally {
+            cc.close()
         }
     }
 

@@ -1,15 +1,16 @@
 <resources>
     <!--
-      启动窗口 / 系统栏基线主题（浅色）。
+      启动窗口 / 系统栏基线主题（浅色 App 主题）。
       界面配色由 Compose 的 DshTheme 决定（可在设置里强制浅色/深色/跟随系统）；
-      这里只负责 Compose 接手之前的那一帧窗口底色，避免深色界面先闪一下白。
+      这里只负责 Compose 接手之前的那一帧窗口底色。启动画面浅色模式用深炭黑 #191919，
+      深色模式用 App 画布底 #000000（见 values-night/colors.xml），避免冷启动闪色。
     -->
     <style name="Theme.QuayBot" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:windowBackground">#FFF5F6F7</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">@color/launch_bg</item>
         <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

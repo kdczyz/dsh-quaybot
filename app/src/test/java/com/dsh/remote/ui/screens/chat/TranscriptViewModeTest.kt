@@ -72,7 +72,7 @@ class TranscriptViewModeTest {
     }
 
     @Test
-    fun `context injections are never filtered out of process groups`() {
+    fun `automatic context injections are filtered out of process groups`() {
         val items = listOf(
             ChatItem(
                 Kind.Tool, 1, "t1", turn = 1,
@@ -85,8 +85,37 @@ class TranscriptViewModeTest {
         DshChatModel.TranscriptViewMode.ALL_MODES.forEach { view ->
             val group = DshChatModel.buildFlowEntries(items, sessionRunning = true, transcriptView = view)
                 .single() as DshChatModel.FlowEntry.ProcessGroup
-            assertEquals("view $view must keep all context injections", 3, group.members.size)
+            assertEquals("view $view must hide automatic context injections", 1, group.members.size)
+            assertTrue(group.members.single() is DshChatModel.GroupMember.Tool)
         }
+        val contextOnly = listOf(
+            ChatItem(Kind.Context, 4, "ctx3", turn = 1, text = "runtime-context"),
+            ChatItem(Kind.Context, 5, "ctx4", turn = 1, text = "skill-catalog"),
+        )
+        assertTrue(DshChatModel.buildFlowEntries(contextOnly, sessionRunning = true, transcriptView = "partial").isEmpty())
+    }
+
+    @Test
+    fun `single line marquee flattens thinking without losing readable content`() {
+        val text = """
+            **检查**配置
+            ```kotlin
+            val answer = 42
+            ```
+        """.trimIndent()
+        val flat = flattenReasoningForMarquee(text)
+        assertEquals("检查配置 val answer = 42", flat)
+        assertFalse(flat.contains("\n"))
+    }
+
+    @Test
+    fun `marquee text capping keeps short text intact and bounds long thinking tail`() {
+        assertEquals("短思考内容", capMarqueeReasoningText("短思考内容", maxChars = 64))
+        val longText = "a".repeat(2000) + "最新结论"
+        val capped = capMarqueeReasoningText(longText, maxChars = 80)
+        assertTrue(capped.length <= 80)
+        assertTrue(capped.startsWith("…"))
+        assertTrue(capped.endsWith("最新结论"))
     }
 
     @Test

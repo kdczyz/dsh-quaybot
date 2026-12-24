@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -126,7 +129,7 @@ internal fun isImageFilePath(path: String): Boolean {
     return ext in IMAGE_EXTENSIONS
 }
 
-private fun dedupKeyForImage(source: String): String {
+internal fun dedupKeyForImage(source: String): String {
     var s = source.trim()
     if (s.startsWith("file://", ignoreCase = true)) {
         s = s.removePrefix("file://").removePrefix("localhost")
@@ -272,9 +275,11 @@ private sealed interface LoadedImageState {
 }
 
 /**
- * 本轮回复最下方的堆叠图片卡片：
- * - 单张图片：精致圆角卡片直接展示，点击全屏缩放查看；
- * - 多张图片：真实堆叠相册效果（背后错落露出下两张卡片），支持左右跟手滑动切换、弹性动画以及快捷切图按钮。
+ * 本轮回复里的引用 / 产物图片：紧凑缩略条（不再是与产物卡片同量级的整宽大卡片）。
+ *
+ * 之前是 228dp 高的堆叠舞台卡片，视觉上把「被引用的一张图」抬成了「本轮交付物」；
+ * 现在收成一排 52dp 缩略片：引用图只是回复的注脚，不该抢产物卡片的层级。
+ * 点任意缩略片打开全屏查看器（保留左右滑动、双指缩放与下载）。
  */
 @Composable
 internal fun TurnStackedImageDeck(
@@ -285,205 +290,59 @@ internal fun TurnStackedImageDeck(
 ) {
     if (images.isEmpty()) return
 
-    var currentIndex by remember(images.size) { mutableIntStateOf(0) }
-    if (currentIndex >= images.size) currentIndex = 0
-    var fullScreenIndex by remember { mutableStateOf<Int?>(null) }
-
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val dragOffsetX = remember { Animatable(0f) }
-    val swipeThresholdPx = with(density) { 64.dp.toPx() }
-    val flyOutPx = with(density) { 280.dp.toPx() }
+    var fullScreenIndex by remember(images) { mutableStateOf<Int?>(null) }
 
     val cardBg = if (light) Color(0xFFF6F7FB) else SurfaceWhite
     val borderColor = if (light) Color(0xFFE2E6EF) else BorderLight
     val mutedText = if (light) Color(0xFF6B7280) else Color(0xFF9CA3AF)
-    val dotActive = if (light) Color(0xFF2563EB) else Color(0xFF60A5FA)
-    val dotInactive = if (light) Color(0xFFD1D5DB) else Color(0xFF3F4556)
-
-    fun switchBy(delta: Int) {
-        if (images.size <= 1) return
-        val nextIdx = (currentIndex + delta + images.size) % images.size
-        scope.launch {
-            val targetX = if (delta > 0) -flyOutPx else flyOutPx
-            dragOffsetX.animateTo(targetX, tween(150))
-            currentIndex = nextIdx
-            dragOffsetX.snapTo(0f)
-        }
-    }
-
-    val visibleDepth = min(images.size, 3)
-    val dragProgress = (abs(dragOffsetX.value) / swipeThresholdPx).coerceIn(0f, 1f)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 6.dp),
+            .padding(top = 2.dp, bottom = 4.dp),
     ) {
-        // 顶部极简标题行
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
+                .padding(bottom = 6.dp),
         ) {
             Icon(
                 imageVector = Icons.Filled.PhotoLibrary,
                 contentDescription = null,
                 tint = mutedText,
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(13.dp),
             )
             Text(
-                text = if (images.size == 1) "引用图片" else "引用图片 (${currentIndex + 1}/${images.size})",
-                fontSize = 12.sp,
+                text = if (images.size == 1) "引用图片" else "引用图片 · ${images.size} 张",
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = mutedText,
             )
-            Spacer(Modifier.weight(1f))
-            if (images.size > 1) {
-                Text(
-                    text = "左右滑动切换",
-                    fontSize = 11.sp,
-                    color = mutedText.copy(alpha = 0.78f),
-                )
-            }
         }
-
-        // 堆叠卡片舞台：底层到顶层依次渲染，右侧和下方留出叠放视觉空间
-        val stackEndPadding = if (images.size > 1) 18.dp else 0.dp
-        val stackBottomPadding = if (images.size > 1) 12.dp else 0.dp
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(228.dp)
-                .padding(end = stackEndPadding, bottom = stackBottomPadding)
-                .pointerInput(images.size, currentIndex) {
-                    if (images.size <= 1) return@pointerInput
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            val offset = dragOffsetX.value
-                            if (offset <= -swipeThresholdPx) {
-                                switchBy(+1)
-                            } else if (offset >= swipeThresholdPx) {
-                                switchBy(-1)
-                            } else {
-                                scope.launch {
-                                    dragOffsetX.animateTo(
-                                        0f,
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium,
-                                        ),
-                                    )
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch { dragOffsetX.animateTo(0f, tween(180)) }
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            scope.launch {
-                                dragOffsetX.snapTo(dragOffsetX.value + dragAmount)
-                            }
-                        },
-                    )
-                },
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            for (depth in (visibleDepth - 1) downTo 0) {
-                val imgIdx = (currentIndex + depth) % images.size
-                val ref = images[imgIdx]
-                val isTop = depth == 0
-
-                // 背后卡片随顶层拖动进度实时平滑上浮回正
-                val effectiveDepth = (depth.toFloat() - dragProgress).coerceAtLeast(0f)
-                val scale = 1f - 0.045f * effectiveDepth
-                val offsetXDp = 11f * effectiveDepth
-                val offsetYDp = 6f * effectiveDepth
-                val baseRotation = 1.6f * effectiveDepth
-                val alphaVal = (1f - 0.14f * effectiveDepth).coerceIn(0.6f, 1f)
-
-                val topDragX = if (isTop) dragOffsetX.value else 0f
-                val topDragRot = if (isTop) (dragOffsetX.value / flyOutPx) * 7.5f else 0f
-
+            images.forEachIndexed { idx, ref ->
                 key(ref.source) {
-                    StackedPhotoLayerCard(
+                    ReferencedImageChip(
                         ref = ref,
-                        index = imgIdx,
-                        total = images.size,
-                        isTop = isTop,
                         light = light,
                         cardBg = cardBg,
                         borderColor = borderColor,
+                        mutedText = mutedText,
                         loadBytes = loadBytes,
-                        onClick = { if (isTop) fullScreenIndex = imgIdx },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                translationX = topDragX + offsetXDp * density.density
-                                translationY = offsetYDp * density.density
-                                scaleX = scale
-                                scaleY = scale
-                                rotationZ = baseRotation + topDragRot
-                                alpha = alphaVal
-                            },
-                    )
-                }
-            }
-        }
-
-        // 多图底部指示点与左右切换按钮
-        if (images.size > 1) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-            ) {
-                // 圆点指示器（最多展示 9 个点，超量以胶囊进度提示）
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    val dotCount = min(images.size, 9)
-                    val activeDot = if (images.size <= 9) currentIndex else ((currentIndex.toFloat() / (images.size - 1)) * 8).toInt()
-                    for (i in 0 until dotCount) {
-                        val active = i == activeDot
-                        Box(
-                            modifier = Modifier
-                                .height(5.dp)
-                                .width(if (active) 16.dp else 5.dp)
-                                .clip(CircleShape)
-                                .background(if (active) dotActive else dotInactive)
-                                .clickable {
-                                    if (images.size <= 9 && i != currentIndex) {
-                                        currentIndex = i
-                                    }
-                                },
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DeckNavCircleButton(
-                        icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                        contentDescription = "上一张",
-                        light = light,
-                        onClick = { switchBy(-1) },
-                    )
-                    DeckNavCircleButton(
-                        icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "下一张",
-                        light = light,
-                        onClick = { switchBy(+1) },
+                        onClick = { fullScreenIndex = idx },
                     )
                 }
             }
         }
     }
 
-    // 点击卡片弹出全屏大图浏览器（支持左右滑动切换 + 双指/双击缩放）
     fullScreenIndex?.let { initialIdx ->
         FullScreenImageViewerDialog(
             images = images,
@@ -494,223 +353,184 @@ internal fun TurnStackedImageDeck(
     }
 }
 
+/** 紧凑引用图缩略片：52dp 缩略图 + 单行文件名，整块高度与一行正文相当。 */
 @Composable
-private fun DeckNavCircleButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    light: Boolean,
-    onClick: () -> Unit,
-) {
-    val bg = if (light) Color(0xFFF1F3F8) else ChipBg
-    val border = if (light) Color(0xFFE2E6EF) else BorderLight
-    val tint = if (light) Color(0xFF374151) else Color(0xFFD1D5DB)
-    Surface(
-        shape = CircleShape,
-        color = bg,
-        border = BorderStroke(0.5.dp, border),
-        modifier = Modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = tint,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun StackedPhotoLayerCard(
+private fun ReferencedImageChip(
     ref: TurnImageRef,
-    index: Int,
-    total: Int,
-    isTop: Boolean,
     light: Boolean,
     cardBg: Color,
     borderColor: Color,
+    mutedText: Color,
     loadBytes: suspend (String) -> Result<ByteArray>,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     var reloadNonce by remember(ref.source) { mutableIntStateOf(0) }
     var state by remember(ref.source) { mutableStateOf<LoadedImageState>(LoadedImageState.Loading) }
-
     LaunchedEffect(ref.source, reloadNonce) {
         state = LoadedImageState.Loading
-        val res = loadBytes(ref.source)
-        state = res.fold(
+        state = loadBytes(ref.source).fold(
             onSuccess = { bytes ->
-                val bmp = withContext(Dispatchers.Default) { decodeSampledBitmap(bytes, maxDimension = 1400) }
-                if (bmp != null) LoadedImageState.Ready(bmp)
-                else LoadedImageState.Failed("图片格式无法解码")
+                val bmp = withContext(Dispatchers.Default) { decodeSampledBitmap(bytes, maxDimension = 320) }
+                if (bmp != null) LoadedImageState.Ready(bmp) else LoadedImageState.Failed("无法解码")
             },
-            onFailure = { e ->
-                LoadedImageState.Failed(e.message?.take(60) ?: "图片加载失败")
-            },
+            onFailure = { e -> LoadedImageState.Failed(e.message?.take(40) ?: "加载失败") },
         )
     }
-
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(12.dp)
     Surface(
         shape = shape,
         color = cardBg,
-        border = BorderStroke(if (isTop) 1.dp else 0.75.dp, borderColor),
-        modifier = modifier
-            .shadow(
-                elevation = if (isTop) 6.dp else 2.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (light) 0.10f else 0.35f),
-                spotColor = Color.Black.copy(alpha = if (light) 0.14f else 0.45f),
-            )
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
             .clip(shape)
-            .clickable(enabled = isTop, onClick = onClick),
+            .clickable(onClick = onClick),
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            when (val s = state) {
-                is LoadedImageState.Ready -> {
-                    Image(
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(6.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (light) Color(0xFFEBEEF5) else ChipBg),
+            ) {
+                when (val s = state) {
+                    is LoadedImageState.Ready -> Image(
                         bitmap = s.bitmap,
                         contentDescription = ref.label,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
-                }
-                is LoadedImageState.Loading -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = LinkBlue,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = ref.label,
-                            fontSize = 12.sp,
-                            color = if (light) Color(0xFF6B7280) else Color(0xFF9CA3AF),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                is LoadedImageState.Failed -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.BrokenImage,
-                            contentDescription = null,
-                            tint = if (light) Color(0xFF9CA3AF) else Color(0xFF6B7280),
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = ref.label,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (light) Color(0xFF374151) else Color(0xFFD1D5DB),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = s.message,
-                            fontSize = 11.sp,
-                            color = if (light) Color(0xFF9CA3AF) else Color(0xFF6B7280),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (isTop) {
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(LinkBlue.copy(alpha = 0.12f))
-                                    .clickable { reloadNonce++ }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Refresh,
-                                    contentDescription = null,
-                                    tint = LinkBlue,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Text("重试", fontSize = 11.5.sp, color = LinkBlue, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 右上角堆叠页码角标
-            if (total > 1 && isTop) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(10.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.56f))
-                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = "${index + 1} / $total",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White,
+                    is LoadedImageState.Loading -> CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = LinkBlue,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    is LoadedImageState.Failed -> Icon(
+                        imageVector = Icons.Filled.BrokenImage,
+                        contentDescription = null,
+                        tint = mutedText,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.widthIn(max = 132.dp)) {
+                Text(
+                    text = ref.label,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (light) Color(0xFF1F2937) else TextWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = when {
+                        state is LoadedImageState.Failed -> "加载失败，点开重试"
+                        ref.subtitle.isNotBlank() -> ref.subtitle
+                        else -> "点击查看大图"
+                    },
+                    fontSize = 10.5.sp,
+                    color = mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
 
-            // 底部柔和渐暗信息条（仅图片成功加载时展示在底部）
-            if (state is LoadedImageState.Ready) {
-                Box(
+/**
+ * 回复正文内联图片：独占一行的图片引用在原位显示成缩略图（上限 200×120dp）。
+ * 随正文段落一起出现（流式期间命中稳定前缀即渲染），不再等到回复结束后和产物卡片一起堆在尾部。
+ */
+@Composable
+internal fun ReplyMarkdownImage(
+    alt: String,
+    source: String,
+    light: Boolean,
+    loadBytes: suspend (String) -> Result<ByteArray>,
+    modifier: Modifier = Modifier,
+) {
+    val label = alt.trim().ifBlank { defaultLabelForImage(source) }
+    var reloadNonce by remember(source) { mutableIntStateOf(0) }
+    var state by remember(source) { mutableStateOf<LoadedImageState>(LoadedImageState.Loading) }
+    var fullScreen by remember(source) { mutableStateOf(false) }
+    LaunchedEffect(source, reloadNonce) {
+        state = LoadedImageState.Loading
+        state = loadBytes(source).fold(
+            onSuccess = { bytes ->
+                val bmp = withContext(Dispatchers.Default) { decodeSampledBitmap(bytes, maxDimension = 900) }
+                if (bmp != null) LoadedImageState.Ready(bmp) else LoadedImageState.Failed("图片无法解码")
+            },
+            onFailure = { e -> LoadedImageState.Failed(e.message?.take(60) ?: "图片加载失败") },
+        )
+    }
+
+    val size: Pair<androidx.compose.ui.unit.Dp, androidx.compose.ui.unit.Dp> = when (val s = state) {
+        is LoadedImageState.Ready -> {
+            val maxW = 200f
+            val maxH = 120f
+            val bw = s.bitmap.width.toFloat().coerceAtLeast(1f)
+            val bh = s.bitmap.height.toFloat().coerceAtLeast(1f)
+            val scale = min(maxW / bw, maxH / bh)
+            val w = (bw * scale).coerceAtLeast(48f)
+            val h = (bh * scale).coerceAtLeast(36f)
+            w.dp to h.dp
+        }
+        else -> 120.dp to 56.dp
+    }
+    val shape = RoundedCornerShape(10.dp)
+    val chipBg = if (light) Color(0xFFF6F7FB) else SurfaceWhite
+    val chipBorder = if (light) Color(0xFFE2E6EF) else BorderLight
+    Surface(
+        shape = shape,
+        color = chipBg,
+        border = BorderStroke(1.dp, chipBorder),
+        modifier = modifier
+            .padding(vertical = 4.dp)
+            .size(size.first, size.second)
+            .clip(shape)
+            .clickable(enabled = state is LoadedImageState.Ready) { fullScreen = true },
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            when (val s = state) {
+                is LoadedImageState.Ready -> Image(
+                    bitmap = s.bitmap,
+                    contentDescription = label,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                is LoadedImageState.Loading -> Text(
+                    text = label,
+                    fontSize = 11.sp,
+                    color = if (light) Color(0xFF6B7280) else Color(0xFF9CA3AF),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                )
+                is LoadedImageState.Failed -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f)),
-                            ),
-                        )
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .padding(horizontal = 8.dp)
+                        .clickable { reloadNonce++ },
                 ) {
-                    Column {
-                        Text(
-                            text = ref.label,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (ref.subtitle.isNotBlank()) {
-                            Text(
-                                text = ref.subtitle,
-                                fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.8f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                    Icon(Icons.Filled.BrokenImage, null, tint = Color(0xFF9CA3AF), modifier = Modifier.size(16.dp))
+                    Text("重试", fontSize = 11.sp, color = LinkBlue, fontWeight = FontWeight.Medium)
                 }
             }
         }
+    }
+    if (fullScreen) {
+        FullScreenImageViewerDialog(
+            images = listOf(TurnImageRef(source = source, label = label)),
+            initialIndex = 0,
+            loadBytes = loadBytes,
+            onDismiss = { fullScreen = false },
+        )
     }
 }
 

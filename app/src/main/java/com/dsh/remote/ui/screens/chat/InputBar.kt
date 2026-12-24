@@ -23,6 +23,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -114,6 +116,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -483,6 +486,7 @@ private fun DockStackArea(
     isLight: Boolean,
     onInterruptCommand: (LiveSession.RunningCommandItem) -> Unit,
     onRecallQueuedItem: (LiveSession.QueuedMessageItem) -> Unit,
+    onSteerQueuedItem: (String) -> Unit,
     onRemoveQueuedItem: (String) -> Unit,
     onSteerAllQueued: () -> Unit,
     onExecuteSlashCommand: (String) -> Unit,
@@ -556,6 +560,7 @@ private fun DockStackArea(
                     expandedKind = null
                     onRecallQueuedItem(item)
                 },
+                onSteerQueuedItem = onSteerQueuedItem,
                 onRemoveQueuedItem = onRemoveQueuedItem,
                 onSteerAllQueued = onSteerAllQueued,
                 onExecuteSlashCommand = onExecuteSlashCommand,
@@ -652,6 +657,7 @@ private fun DockStackArea(
                                         expandedKind = null
                                         onRecallQueuedItem(item)
                                     },
+                                    onSteerQueuedItem = onSteerQueuedItem,
                                     onRemoveQueuedItem = onRemoveQueuedItem,
                                     onExecuteSlashCommand = onExecuteSlashCommand,
                                     onFillInput = { text ->
@@ -700,6 +706,7 @@ private fun SingleDockCapsule(
     shadowColor: Color,
     onInterruptCommand: (LiveSession.RunningCommandItem) -> Unit,
     onRecallQueuedItem: (LiveSession.QueuedMessageItem) -> Unit,
+    onSteerQueuedItem: (String) -> Unit,
     onRemoveQueuedItem: (String) -> Unit,
     onSteerAllQueued: () -> Unit,
     onExecuteSlashCommand: (String) -> Unit,
@@ -732,6 +739,7 @@ private fun SingleDockCapsule(
                         isLight = isLight,
                         onInterruptCommand = onInterruptCommand,
                         onRecallQueuedItem = onRecallQueuedItem,
+                        onSteerQueuedItem = onSteerQueuedItem,
                         onRemoveQueuedItem = onRemoveQueuedItem,
                         onExecuteSlashCommand = onExecuteSlashCommand,
                         onFillInput = onFillInput,
@@ -788,6 +796,7 @@ private fun SingleDockCapsule(
                         palette = palette,
                         isLight = isLight,
                         onInterruptCommand = onInterruptCommand,
+                        onSteerQueuedItem = onSteerQueuedItem,
                     )
                     if (canExpand) {
                         DockChevron(expanded = false, tint = palette.mutedText)
@@ -810,6 +819,7 @@ private fun androidx.compose.foundation.layout.RowScope.SingleCapsuleCollapsedCo
     palette: DockPalette,
     isLight: Boolean,
     onInterruptCommand: (LiveSession.RunningCommandItem) -> Unit,
+    onSteerQueuedItem: (String) -> Unit,
 ) {
     when (kind) {
         DockKind.PROCESS -> {
@@ -865,6 +875,30 @@ private fun androidx.compose.foundation.layout.RowScope.SingleCapsuleCollapsedCo
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (front.placement == "queued") {
+                val quickSteerInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    shape = CapsuleShape,
+                    color = palette.queueAccent.copy(alpha = if (isLight) 0.12f else 0.18f),
+                    modifier = Modifier
+                        .clickable(
+                            interactionSource = quickSteerInteraction,
+                            indication = null,
+                            onClick = { onSteerQueuedItem(front.id) },
+                        )
+                        .capsulePress(quickSteerInteraction, scaleDown = 0.92f),
+                ) {
+                    Text(
+                        "插话",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.queueAccent,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
             if (queuedItems.size > 1) {
                 Surface(shape = CapsuleShape, color = accent.copy(alpha = if (isLight) 0.12f else 0.18f)) {
                     Text(
@@ -1084,6 +1118,7 @@ private fun DockPanelBody(
     isLight: Boolean,
     onInterruptCommand: (LiveSession.RunningCommandItem) -> Unit,
     onRecallQueuedItem: (LiveSession.QueuedMessageItem) -> Unit,
+    onSteerQueuedItem: (String) -> Unit,
     onRemoveQueuedItem: (String) -> Unit,
     onExecuteSlashCommand: (String) -> Unit,
     onFillInput: (String) -> Unit,
@@ -1155,6 +1190,40 @@ private fun DockPanelBody(
                             )
                             if (item.placement == "queued") {
                                 Spacer(Modifier.width(4.dp))
+                                val steerInteraction = remember { MutableInteractionSource() }
+                                Surface(
+                                    shape = CapsuleShape,
+                                    color = palette.queueAccent.copy(alpha = if (isLight) 0.12f else 0.18f),
+                                    modifier = Modifier
+                                        .clickable(
+                                            interactionSource = steerInteraction,
+                                            indication = null,
+                                            onClick = { onSteerQueuedItem(item.id) },
+                                        )
+                                        .capsulePress(steerInteraction, scaleDown = 0.92f),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Bolt,
+                                            contentDescription = null,
+                                            tint = palette.queueAccent,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            "插话",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.queueAccent,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(2.dp))
                                 if (item.editable) {
                                     val editInteraction = remember { MutableInteractionSource() }
                                     Box(
@@ -1516,13 +1585,6 @@ internal fun ReplicaInputBar(
     var sendMenuExpanded by remember { mutableStateOf(false) }
     // 收起动画播放期间保持弹层挂载，动画结束后再卸载。
     var sendMenuMounted by remember { mutableStateOf(false) }
-    // 输入被清空或运行结束时自动收起发送菜单，避免菜单与按钮状态脱节。
-    LaunchedEffect(isRunning, input.isBlank()) {
-        if (!isRunning || input.isBlank()) {
-            sendMenuExpanded = false
-            sendMenuMounted = false
-        }
-    }
     if (tfv.text != input) {
         tfv = TextFieldValue(input, TextRange(input.length))
     }
@@ -1772,6 +1834,7 @@ internal fun ReplicaInputBar(
                     focusRequester.requestFocus()
                     keyboardController?.show()
                 },
+                onSteerQueuedItem = onSteerQueuedItem,
                 onRemoveQueuedItem = onRemoveQueuedItem,
                 onSteerAllQueued = onSteerAllQueued,
                 onExecuteSlashCommand = onExecuteSlashCommand,
@@ -1950,6 +2013,16 @@ internal fun ReplicaInputBar(
                                 .clip(RoundedCornerShape(12.dp))
                                 .then(if (expanded) Modifier.clickable(onClick = onModelClick) else Modifier),
                         ) {
+                            val selectedModelBrand = remember(modelName) {
+                                detectModelBrandFromText(modelName)
+                            }
+                            if (selectedModelBrand != null) {
+                                ModelBrandBadge(
+                                    brand = selectedModelBrand,
+                                    badgeSize = 24.dp,
+                                    light = isLight,
+                                )
+                            }
                             Text(
                                 text = modelName,
                                 color = if (isLight) Color(0xFF5B6472) else TextGray,
@@ -1963,36 +2036,51 @@ internal fun ReplicaInputBar(
 
                     }
 
-                    // 3. 左下角锚点 A：麦克风按钮（运行中不再显示插话/排队独立按钮，统一收进发送菜单）
-                    if (expanded || !isRunning) {
-                        ComposerIconButton(
-                            onClick = {},
-                            modifier = Modifier
-                                .align(if (expanded) Alignment.BottomEnd else Alignment.CenterEnd)
-                                .padding(end = ComposerCircleButtonEdgeInset)
-                                .padding(bottom = if (expanded) ComposerCircleButtonInset else 0.dp)
-                                .size(ComposerCircleButtonSize)
-                                .graphicsLayer {
-                                    translationX = (-50).dp.toPx() * expandProgress
-                                }
-                                .clip(CircleShape)
-                                .then(
-                                    if (!expanded) Modifier.drawBehind { drawCircle(micBgColorState.value) }
-                                    else Modifier,
-                                ),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Mic,
-                                contentDescription = "语音",
-                                tint = micIconColor,
-                                modifier = Modifier.size(18.dp),
+                    // 3. 右下角副槽位：
+                    //   - 运行中 + 有草稿 → 直接保留可点击的 StopButton（不再藏进菜单，也不被占位麦克风挤掉）
+                    //   - 其它展开/空闲态 → 麦克风按钮
+                    when (resolveComposerSecondarySlot(isRunning = isRunning, expanded = expanded, runningWithDraft = runningWithDraft)) {
+                        ComposerSecondarySlot.STOP -> {
+                            StopButton(
+                                onCancel = onCancel,
+                                isLight = isLight,
+                                modifier = Modifier
+                                    .align(if (expanded) Alignment.BottomEnd else Alignment.CenterEnd)
+                                    .padding(end = 62.dp)
+                                    .padding(bottom = if (expanded) ComposerCircleButtonInset else 0.dp),
                             )
                         }
+                        ComposerSecondarySlot.MIC -> {
+                            ComposerIconButton(
+                                onClick = {},
+                                modifier = Modifier
+                                    .align(if (expanded) Alignment.BottomEnd else Alignment.CenterEnd)
+                                    .padding(end = ComposerCircleButtonEdgeInset)
+                                    .padding(bottom = if (expanded) ComposerCircleButtonInset else 0.dp)
+                                    .size(ComposerCircleButtonSize)
+                                    .graphicsLayer {
+                                        translationX = (-50).dp.toPx() * expandProgress
+                                    }
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (!expanded) Modifier.drawBehind { drawCircle(micBgColorState.value) }
+                                        else Modifier,
+                                    ),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Mic,
+                                    contentDescription = "语音",
+                                    tint = micIconColor,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        ComposerSecondarySlot.NONE -> Unit
                     }
 
                     // 4. 右下角锚点 B：发送按钮状态机
                     //   - 运行中 + 无内容 → 中断按钮
-                    //   - 运行中 + 有内容 → 点按展开四选菜单（插话/排队/中断/分叉发送）
+                    //   - 运行中 + 有内容 → 点按展开四选菜单（插话/排队/分叉发送/中断会话），同时左侧保留直达停止按钮
                     //   - 空闲 + 有内容 → 直接发送
                     val runningEmpty = isRunning && !hasText && !hasAttachments
                     when {
@@ -2010,8 +2098,10 @@ internal fun ReplicaInputBar(
                             val menuInteraction = remember { MutableInteractionSource() }
                             ComposerIconButton(
                                 onClick = {
-                                    sendMenuExpanded = true
-                                    sendMenuMounted = true
+                                    resolveSendMenuToggle(sendMenuExpanded, sendMenuMounted)?.let { next ->
+                                        sendMenuExpanded = next
+                                        if (next) sendMenuMounted = true
+                                    }
                                 },
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
@@ -2060,13 +2150,32 @@ internal fun ReplicaInputBar(
 
                     // 四选发送菜单：玻璃卡片紧贴发送按钮正上方 8dp，右下角原点弹出。
                     if (sendMenuMounted) {
+                        if (sendMenuExpanded) {
+                            androidx.compose.ui.window.Popup(
+                                popupPositionProvider = AddMenuScrimPositionProvider,
+                                onDismissRequest = { sendMenuExpanded = false },
+                                properties = PopupProperties(
+                                    focusable = false,
+                                    dismissOnClickOutside = false,
+                                    usePlatformDefaultWidth = false,
+                                ),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(Unit) {
+                                            detectTapGestures { sendMenuExpanded = false }
+                                        },
+                                )
+                            }
+                        }
                         val menuProvider = rememberSendMenuProvider(gapDp = 8.dp)
                         androidx.compose.ui.window.Popup(
                             popupPositionProvider = menuProvider,
                             onDismissRequest = { sendMenuExpanded = false },
                             // 不抢焦点：展开卡片时输入框保持聚焦、软键盘不收起；
-                            // 点外部仍由弹窗自身的 ACTION_OUTSIDE 处理收起。
-                            properties = PopupProperties(focusable = false),
+                            // 点外部由上方透明遮罩统一拦截收起，避免同一次抬手穿透重开。
+                            properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
                         ) {
                             val collapseKeyboard = {
                                 focusManager.clearFocus()
@@ -2633,6 +2742,48 @@ private fun DrawScope.drawGlassPopoverArrow(
 private val AddMenuCardWidth = 276.dp
 private val AddMenuItemDelayMs = intArrayOf(30, 55, 80, 105, 130)
 
+/** 透明遮罩铺满整屏，确保弹层打开时外部点击只负责收起，不会穿透到 `+` 按钮再触发一次展开。 */
+private object AddMenuScrimPositionProvider : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset = IntOffset.Zero
+}
+
+/** 底部输入栏右侧副槽位（发送按钮左侧）：运行中有草稿时保留直达停止按钮。 */
+internal enum class ComposerSecondarySlot { NONE, MIC, STOP }
+
+internal fun resolveComposerSecondarySlot(
+    isRunning: Boolean,
+    expanded: Boolean,
+    runningWithDraft: Boolean,
+): ComposerSecondarySlot = when {
+    runningWithDraft -> ComposerSecondarySlot.STOP
+    expanded || !isRunning -> ComposerSecondarySlot.MIC
+    else -> ComposerSecondarySlot.NONE
+}
+
+/** 发送选项菜单点击后的目标展开态；返回 null 表示正在收起卸载期间忽略本次点击。 */
+internal fun resolveSendMenuToggle(menuExpanded: Boolean, menuMounted: Boolean): Boolean? = when {
+    menuExpanded -> false
+    menuMounted -> null
+    else -> true
+}
+
+/**
+ * `+` 按钮点击后的目标展开态；返回 null 表示忽略这次点击。
+ *
+ * 兜底处理非聚焦弹层在部分机型上仍可能把同一次抬手补发成 `+` 点击的情况：
+ * 收起动画尚未卸载期间忽略这次点击，避免刚收起又被展开。
+ */
+internal fun resolveAddMenuToggle(menuExpanded: Boolean, menuMounted: Boolean): Boolean? = when {
+    menuExpanded -> false
+    menuMounted -> null
+    else -> true
+}
+
 @Composable
 private fun rememberAddMenuProvider(gapDp: Dp): PopupPositionProvider {
     val density = LocalDensity.current
@@ -2704,7 +2855,9 @@ private fun AddButton(
     Box {
         // 36dp 白底圆环 + 1dp 细描边，画布尺寸就是 36dp（不再被 48dp 最小可点尺寸撑开）
         ComposerIconButton(
-            onClick = { onMenuExpandedChange(!menuExpanded) },
+            onClick = {
+                resolveAddMenuToggle(menuExpanded, menuMounted)?.let(onMenuExpandedChange)
+            },
             modifier = Modifier
                 .size(ComposerCircleButtonSize)
                 .clip(CircleShape)
@@ -2722,13 +2875,31 @@ private fun AddButton(
         }
 
         if (menuMounted) {
+            if (menuExpanded) {
+                Popup(
+                    popupPositionProvider = AddMenuScrimPositionProvider,
+                    onDismissRequest = { onMenuExpandedChange(false) },
+                    properties = PopupProperties(
+                        focusable = false,
+                        dismissOnClickOutside = false,
+                        usePlatformDefaultWidth = false,
+                    ),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures { onMenuExpandedChange(false) }
+                            },
+                    )
+                }
+            }
             val provider = rememberAddMenuProvider(gapDp = 8.dp)
             Popup(
                 popupPositionProvider = provider,
                 onDismissRequest = { onMenuExpandedChange(false) },
-                // 不抢焦点：展开 + 卡片时输入框保持聚焦、软键盘不收起；
-                // 点外部仍由弹窗自身的 ACTION_OUTSIDE 处理收起。
-                properties = PopupProperties(focusable = false),
+                // 不抢焦点：展开 + 卡片时输入框保持聚焦、软键盘不收起。
+                properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
             ) {
                 AddMenuCard(
                     open = menuExpanded,
@@ -2825,6 +2996,7 @@ private fun AddMenuCard(
     val accentBlue = if (isLight) Color(0xFF2563EB) else Color(0xFF6EA8FF)
     val accentPurple = if (isLight) Color(0xFF7C3AED) else Color(0xFFB18CFF)
     val rowShape = RoundedCornerShape(12.dp)
+    val modelBrand = remember(modelName) { detectModelBrandFromText(modelName) }
 
     Column(
         modifier = Modifier
@@ -3065,7 +3237,15 @@ private fun AddMenuCard(
                         .clickable(interactionSource = modelInteraction, indication = null, onClick = onModelClick)
                         .padding(horizontal = 10.dp),
                 ) {
-                    ComposerSvgIcon(ComposerSvgGlyph.MODEL, tint = accentPurple, size = 20.dp)
+                    if (modelBrand != null) {
+                        ModelBrandBadge(
+                            brand = modelBrand,
+                            badgeSize = 24.dp,
+                            light = isLight,
+                        )
+                    } else {
+                        ComposerSvgIcon(ComposerSvgGlyph.MODEL, tint = accentPurple, size = 20.dp)
+                    }
                     Spacer(Modifier.width(10.dp))
                     Text(
                         "切换模型",

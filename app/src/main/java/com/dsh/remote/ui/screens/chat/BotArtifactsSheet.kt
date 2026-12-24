@@ -368,13 +368,13 @@ internal fun BotArtifactsSheet(
                                         )
                                         Text(
                                             text = if (task.isRunning) {
-                                                "${task.percentText} · ${task.sizeText}"
+                                                task.progressDetailText
                                             } else {
                                                 "已保存 · ${task.saved?.location.orEmpty()}"
                                             },
                                             color = if (task.isRunning) LinkBlue else Color(0xFF16A34A),
                                             fontSize = 11.sp,
-                                            maxLines = 1,
+                                            maxLines = if (task.isRunning) 2 else 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
@@ -562,7 +562,7 @@ private fun BotArtifactRow(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = when {
-                            running -> "${task?.percentText.orEmpty()} · ${task?.sizeText.orEmpty()}"
+                            running -> task?.progressDetailText.orEmpty()
                             saved != null -> "已保存 · ${saved.location}"
                             task?.isFailed == true -> "下载失败 · 点击重试"
                             else -> meta
@@ -574,7 +574,7 @@ private fun BotArtifactRow(
                             else -> TextGray
                         },
                         fontSize = 11.sp,
-                        maxLines = 1,
+                        maxLines = if (running) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -795,13 +795,13 @@ private fun BotArtifactPreviewSheet(
                     color = LinkBlue,
                     modifier = Modifier
                         .clip(RoundedCornerShape(9.dp))
-                        .clickable(enabled = !downloading, onClick = onDownload),
+                        .clickable(enabled = !downloading && !running, onClick = onDownload),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                     ) {
-                        if (downloading) {
+                        if (downloading || running) {
                             CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = Color.White)
                         } else {
                             Icon(Icons.Filled.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
@@ -844,7 +844,7 @@ private fun BotArtifactPreviewSheet(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "${task?.percentText.orEmpty()} · ${task?.sizeText.orEmpty()}",
+                    text = task?.progressDetailText.orEmpty(),
                     color = LinkBlue,
                     fontSize = 11.5.sp,
                 )

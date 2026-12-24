@@ -200,6 +200,8 @@ fun ChatReplicaScreen(
     /** 左右侧栏实际显隐回报给上层，供加载态/已连接分支切换时恢复用户刚打开的页面。 */
     onLeftSidebarVisibilityChanged: (Boolean) -> Unit = {},
     onRightSidebarVisibilityChanged: (Boolean) -> Unit = {},
+    /** 消息列表是否使用倒置布局（DSH 为 true；Codex / Antigravity 正向列表传 false，保证「回到底部」按钮方向正确）。 */
+    reverseMessageLayout: Boolean = true,
     messageContent: @Composable (LazyListState, Dp) -> Unit = { listState, _ ->
         val messages by dataSource.messages.collectAsState()
         // 键盘展开/收起时不要用 animateScrollToItem 做动画滚动，
@@ -976,6 +978,7 @@ fun ChatReplicaScreen(
             // 输入栏还没测出高度的头几帧，箭头会被输入卡片盖住，不会闪在卡片上。
             ChatJumpToLatestButton(
                 listState = listState,
+                reverseLayout = reverseMessageLayout,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .offset {

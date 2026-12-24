@@ -1,0 +1,4 @@
+<resources>
+    <!-- 深色模式启动画面：跟随 App 深色画布底 #000000，避免启动层与主界面出现色差 -->
+    <color name="launch_bg">#FF000000</color>
+</resources>

@@ -54,6 +54,8 @@ fun AddHostMenu(
     onGateway: () -> Unit,
     onQuayRemote: () -> Unit,
     onLocalDsh: () -> Unit = {},
+    onCodex: () -> Unit = {},
+    onAntigravity: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -112,6 +114,20 @@ fun AddHostMenu(
                 title = "SSH 链接",
                 subtitle = "user@host:port + 密码或私钥，客户端托管隧道",
                 onClick = onSsh,
+            )
+            Spacer(Modifier.height(8.dp))
+            AddHostMenuItem(
+                icon = Icons.Filled.Terminal,
+                title = "Codex 桌面远程（SSH）",
+                subtitle = "复刻官方桌面协议挂载共享守护进程，实时同步会话与审批",
+                onClick = onCodex,
+            )
+            Spacer(Modifier.height(8.dp))
+            AddHostMenuItem(
+                icon = Icons.Filled.Terminal,
+                title = "Antigravity 桌面远程（SSH）",
+                subtitle = "直连远端桌面 language_server（ConnectRPC），实时同步与完整会话管理",
+                onClick = onAntigravity,
             )
             Spacer(Modifier.height(8.dp))
             AddHostMenuItem(
@@ -177,4 +193,3 @@ private fun AddHostMenuItem(
         }
     }
 }
-

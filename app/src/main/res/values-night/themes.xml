@@ -1,7 +1,7 @@
 <resources>
     <!--
-      深色系统下的启动窗口基线：窗口底色直接用应用深色彩色画布底（纯黑 #000000，OLED 关像素），
-      浅色模式下则由 values/themes.xml 提供 #F5F6F7，杜绝「深色手机打开先闪一屏白」。
+      深色系统下的启动窗口基线：跟随 App 深色画布底 #000000（@color/launch_bg），
+      浅色模式下由 values/colors.xml 提供深炭黑 #191919。
       uiMode 已在 AndroidManifest 声明为由 App 自行处理，系统切换深浅色不会重建 Activity。
     -->
     <style name="Theme.QuayBot" parent="android:Theme.Material.NoActionBar">
@@ -9,7 +9,7 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:windowBackground">#FF000000</item>
+        <item name="android:windowBackground">@color/launch_bg</item>
         <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

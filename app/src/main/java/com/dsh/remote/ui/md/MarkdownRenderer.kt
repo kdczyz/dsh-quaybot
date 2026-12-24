@@ -87,6 +87,7 @@ object MdBlocks {
         Callout,     // > [!WARNING] 等告警框
         Accordion,   // <details><summary> 可折叠面板
         MathBlock,   // $$ ... $$ / \[ ... \]
+        Image,       // 独占一行的 ![alt](path) / <img src="...">：由调用方决定是否内联渲染成缩略图
     }
 
     /** 告警框类型（GitHub Admonitions 语法）。 */
@@ -136,8 +137,47 @@ object MdBlocks {
 
     private val RE_CALLOUT = Regex("^>\\s*\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]", RegexOption.IGNORE_CASE)
     private val RE_SUMMARY_INLINE = Regex("<summary[^>]*>(.*?)</summary>", RegexOption.IGNORE_CASE)
+    private val RE_IMAGE_LINE = Regex("""^!\[([^\]]*)\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)$""")
+    private val RE_IMG_TAG_LINE = Regex("""^<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>$""", RegexOption.IGNORE_CASE)
 
-    fun parse(md: String, streaming: Boolean = false): List<Block> {
+    /**
+     * 判断一行是不是「独占一行的图片引用」：`![alt](path "title")` 或 `<img src="...">`。
+     * 返回 (alt, source)；不是独立图片行返回 null。
+     *
+     * 与正文里的行内语法区分开：只有独立成行的图片才在回复流里内联成缩略图，
+     * 段落中间提到图片仍按原样走文本/链接，避免把句子拆断。
+     */
+    fun standaloneImageLine(rawLine: String): Pair<String, String>? {
+        val line = rawLine.trim()
+        if (line.isEmpty()) return null
+        RE_IMAGE_LINE.matchEntire(line)?.let { m ->
+            val alt = m.groupValues[1]
+            val src = m.groupValues[2].ifBlank { m.groupValues[3] }
+            if (src.isNotBlank()) return alt to src
+        }
+        RE_IMG_TAG_LINE.matchEntire(line)?.let { m ->
+            val src = m.groupValues[1].ifBlank { m.groupValues[2] }
+            if (src.isNotBlank()) return "" to src
+        }
+        return null
+    }
+
+    /** 整段文本里所有独占一行的图片引用（跳过围栏代码块）。供尾部引用图去重使用。 */
+    fun standaloneImageLines(md: String): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        var inFence = false
+        for (raw in md.lineSequence()) {
+            if (raw.trimStart().startsWith("```")) {
+                inFence = !inFence
+                continue
+            }
+            if (inFence) continue
+            standaloneImageLine(raw)?.let { out += it }
+        }
+        return out
+    }
+
+    fun parse(md: String, streaming: Boolean = false, withImages: Boolean = false): List<Block> {
         // 注入上下文不属于对话内容：先剥离，围栏代码块内原样保留。
         val lines = InjectedContext.strip(md).split('\n')
         val out = mutableListOf<Block>()
@@ -157,6 +197,15 @@ object MdBlocks {
                 i++ // 跳过结束围栏
                 out += Block(Kind.Code, buf.toString().trimEnd('\n'), lang)
                 continue
+            }
+            // 独立成行的图片引用：交给调用方的 imageBlock 槽位渲染成缩略图（无槽位时按正文处理）
+            if (withImages) {
+                val img = standaloneImageLine(line)
+                if (img != null) {
+                    out += Block(Kind.Image, text = img.second, summary = img.first)
+                    i++
+                    continue
+                }
             }
             // 可折叠面板：<details><summary>标题</summary> ... </details>
             if (trimmed.startsWith("<details")) {
@@ -328,7 +377,8 @@ object MdBlocks {
                 !lines[i].trimStart().startsWith("|") &&
                 !lines[i].trimStart().startsWith(">") &&
                 !lines[i].trimStart().matches(RE_BULLET) &&
-                !lines[i].trimStart().matches(RE_ORDERED)
+                !lines[i].trimStart().matches(RE_ORDERED) &&
+                !(withImages && standaloneImageLine(lines[i]) != null)
             ) {
                 if (buf.isNotEmpty()) buf.append(' ')
                 buf.append(lines[i].trim())
@@ -801,6 +851,11 @@ fun MarkdownBody(
     streaming: Boolean = false,
     onLinkClick: ((String) -> Unit)? = null,
     /**
+     * 独占一行的图片引用槽位：传入后 `![alt](path)` / `<img src>` 在原位置渲染，
+     * 由调用方决定缩略尺寸与点击放大；不传时保持原来的文本渲染。
+     */
+    imageBlock: (@Composable (alt: String, source: String) -> Unit)? = null,
+    /**
      * 宽度策略：默认 false（根 Column fillMaxWidth，铺满父容器，用于回复正文等场景）。
      * true 时根 Column 按内容宽度包裹（wrapContentWidth），用于发送气泡这类「气泡长度随内容变化」的场景。
      * 块级元素（代码块 / 表格 / 分割线）内部仍按自身需要占宽，气泡还有 widthIn(max=) 上限兜底。
@@ -809,10 +864,11 @@ fun MarkdownBody(
 ) {
     // 流式文本每帧都变，走缓存会持续 churn（每次新 key）→ 直接解析
     // streaming=true 时表格解析容忍缺失的分隔行，边收边渲染成表格
+    val withImages = imageBlock != null
     val allBlocks = if (streaming) {
-        androidx.compose.runtime.remember(md) { MdBlocks.parse(md, streaming = true) }
+        androidx.compose.runtime.remember(md, withImages) { MdBlocks.parse(md, streaming = true, withImages = withImages) }
     } else {
-        rememberMdBlocks(md)
+        rememberMdBlocks(md, withImages)
     }
     // 超长消息只渲染前 maxBlocks 块（避免单条消息块数过多拖垮测量）
     val blocks = if (allBlocks.size <= maxBlocks) allBlocks else allBlocks.take(maxBlocks)
@@ -911,6 +967,25 @@ fun MarkdownBody(
                 MdBlocks.Kind.Callout -> CalloutView(b.callout, b.text, codeBg, linkColor, onLinkClick)
                 MdBlocks.Kind.Accordion -> AccordionView(b.summary, b.text, b.defaultOpen, onLinkClick)
                 MdBlocks.Kind.MathBlock -> MathView(b.text)
+                MdBlocks.Kind.Image -> {
+                    val slot = imageBlock
+                    if (slot != null) {
+                        slot(b.summary, b.text)
+                    } else {
+                        val rendered = remember(b.summary, b.text, codeBg, linkColor, codeTextColor, inlineCodeSp, onLinkClick) {
+                            inlineMarkdown("![${b.summary}](${b.text})", codeBg, linkColor, codeTextColor, inlineCodeSp, onLinkClick)
+                        }
+                        MarkdownInlineText(
+                            text = rendered,
+                            onLinkClick = onLinkClick,
+                            fontFamily = fontFam,
+                            fontSize = bodySp.sp,
+                            letterSpacing = letterSp.sp,
+                            lineHeight = bodyLineSp.sp,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                    }
+                }
                 MdBlocks.Kind.Quote -> Row(Modifier.height(IntrinsicSize.Min).padding(vertical = 4.dp)) {
                     val rendered = remember(b.text, codeBg, linkColor, codeTextColor, inlineCodeSp, onLinkClick) {
                         inlineMarkdown(b.text, codeBg, linkColor, codeTextColor, inlineCodeSp, onLinkClick)
@@ -961,13 +1036,14 @@ fun StreamingMarkdownBody(
     stablePrefix: Int,
     modifier: Modifier = Modifier,
     onLinkClick: ((String) -> Unit)? = null,
+    imageBlock: (@Composable (alt: String, source: String) -> Unit)? = null,
 ) {
     val cut = stablePrefix.coerceIn(0, md.length)
     val head = if (cut > 0) md.substring(0, cut) else ""
     val tail = if (cut < md.length) md.substring(cut) else ""
     Column(modifier.fillMaxWidth()) {
         if (head.isNotEmpty()) {
-            MarkdownBody(md = head, onLinkClick = onLinkClick)
+            MarkdownBody(md = head, onLinkClick = onLinkClick, imageBlock = imageBlock)
         }
         if (tail.isNotEmpty()) {
             // key 按文本长度：每吐一帧重建尾段动画（120ms 淡入 + 轻微上浮 = 水墨晕染）。
@@ -1045,17 +1121,18 @@ private object MdCache {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MdBlocks.Block>>) = size > 60
     }
     /** 锁外解析，避免主线程长持锁（原实现在 synchronized 块内 parse → ANR）。 */
-    fun get(md: String): List<MdBlocks.Block> {
-        synchronized(map) { map[md] }?.let { return it }
-        val parsed = MdBlocks.parse(md)                  // 锁外
-        synchronized(map) { map.put(md, parsed) }
+    fun get(md: String, withImages: Boolean): List<MdBlocks.Block> {
+        val key = if (withImages) "img|$md" else "txt|$md"
+        synchronized(map) { map[key] }?.let { return it }
+        val parsed = MdBlocks.parse(md, withImages = withImages) // 锁外
+        synchronized(map) { map.put(key, parsed) }
         return parsed
     }
 }
 
 @Composable
-private fun rememberMdBlocks(md: String): List<MdBlocks.Block> =
-    androidx.compose.runtime.remember(md) { MdCache.get(md) }
+private fun rememberMdBlocks(md: String, withImages: Boolean): List<MdBlocks.Block> =
+    androidx.compose.runtime.remember(md, withImages) { MdCache.get(md, withImages) }
 
 /** 代码块：语言标签 + 语法高亮 / Diff 行着色 / Mermaid 图。 */
 @Composable

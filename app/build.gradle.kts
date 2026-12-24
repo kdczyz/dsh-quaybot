@@ -186,6 +186,9 @@ dependencies {
     // OkHttp for HTTP + WebSocket with cookie jar
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // 渲染 assets/model_icons 下的官方品牌 SVG（模型选择列表图标）
+    implementation("com.caverock:androidsvg-aar:1.4")
+
     // WebRTC P2P / TURN DataChannel (cross-NAT direct transport, falls back to 3-lane Relay)
     implementation("io.getstream:stream-webrtc-android:1.3.10")
 

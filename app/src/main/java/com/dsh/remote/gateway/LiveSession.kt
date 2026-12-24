@@ -251,6 +251,17 @@ class LiveSession(
         val name: String,
         val description: String = "",
     )
+    /** 模型所属配额组的剩余额度（百分比，0..100）。 */
+    data class ModelQuota(
+        val fiveHourPercent: Int? = null,
+        val weeklyPercent: Int? = null,
+        val fiveHourDisabled: Boolean = false,
+        val weeklyDisabled: Boolean = false,
+    ) {
+        val hasData: Boolean
+            get() = fiveHourPercent != null || weeklyPercent != null ||
+                fiveHourDisabled || weeklyDisabled
+    }
     data class ModelOption(
         val provider: String,
         val providerName: String,
@@ -261,6 +272,7 @@ class LiveSession(
         val efforts: List<ReasoningEffort> = emptyList(),
         val defaultEffort: String? = null,
         val contextWindow: Long? = null,
+        val quota: ModelQuota? = null,
     )
     data class ModelSelection(
         val provider: String,
@@ -809,11 +821,14 @@ class LiveSession(
      * 对账时绝不能把网络失败当成“服务端没有这条消息”，否则一次抖动就会白白撤掉用户的消息。
      */
     private suspend fun refreshProjectionsChecked(): Boolean {
-        if (sessionId.isBlank() || !::rpc.isInitialized) return false
+        val sid = sessionId
+        if (sid.isBlank() || !::rpc.isInitialized) return false
         return runCatching {
             val v = rpc.call("session/projections", buildJsonObject {
-                put("request", buildJsonObject { put("sessionId", sessionId) })
+                put("request", buildJsonObject { put("sessionId", sid) })
             })
+            // 半路切了会话：旧会话的投影绝不能写进新会话的卡片/统计/权限。
+            if (sid != sessionId) return@runCatching false
             val values = v["values"] as? JsonObject ?: return@runCatching false
             applyProjectionValues(values, partial = false)
             true
@@ -996,14 +1011,25 @@ class LiveSession(
     val jobsFlow: StateFlow<List<RunningCommandItem>> = _jobsFlow
     private val _runningCommandsFlow = MutableStateFlow<List<RunningCommandItem>>(emptyList())
     val runningCommandsFlow: StateFlow<List<RunningCommandItem>> = _runningCommandsFlow
+    private val stoppingCommandIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var jobsWatchJob: Job? = null
+
+    /** 本地标记运行中命令（含前台 Shell 工具）为停止中，给过程胶囊即时禁用与视觉反馈。 */
+    fun markCommandStopping(id: String, stopping: Boolean) {
+        if (id.isBlank()) return
+        if (stopping) stoppingCommandIds.add(id) else stoppingCommandIds.remove(id)
+        _runningCommandsFlow.value = _runningCommandsFlow.value.map {
+            if (it.id == id) it.copy(stopping = stopping) else it
+        }
+    }
 
     private fun publishRunningCommands(itemsSnapshot: List<ChatTranscript.ChatItem>? = null) {
         val out = LinkedHashMap<String, RunningCommandItem>()
         for (job in _jobsFlow.value) {
-            out[job.id] = job
+            out[job.id] = if (job.id in stoppingCommandIds) job.copy(stopping = true) else job
         }
         val items = itemsSnapshot ?: transcript.items()
+        val activeToolIds = HashSet<String>()
         for (it in items) {
             if (it.kind != ChatTranscript.Kind.Tool) continue
             // 仅外部终端/Shell 命令处于实际 RUNNING 状态才显示，排除 STREAMING 传参、模型思考、读文件/搜索等
@@ -1016,14 +1042,21 @@ class LiveSession(
             val label = com.dsh.remote.ui.screens.chat.DshChatModel.liveToolDetail(name, t.arguments)
                 .ifBlank { name }
             if (out.values.any { it.label == label }) continue
-            val key = "tool:${t.callId.ifBlank { it.key }}"
+            val itemId = t.callId.ifBlank { it.key }
+            activeToolIds.add(itemId)
+            val key = "tool:$itemId"
             out[key] = RunningCommandItem(
-                id = t.callId.ifBlank { it.key },
+                id = itemId,
                 label = label,
                 progress = "",
                 source = "tool",
-                stopping = false,
+                stopping = itemId in stoppingCommandIds,
             )
+        }
+        // 已结束的命令自动清理停止中标记
+        if (stoppingCommandIds.isNotEmpty()) {
+            val activeJobIds = _jobsFlow.value.mapTo(HashSet()) { it.id }
+            stoppingCommandIds.removeAll { it !in activeToolIds && it !in activeJobIds }
         }
         val next = out.values.toList()
         if (_runningCommandsFlow.value != next) {
@@ -1444,13 +1477,46 @@ class LiveSession(
         )
     }
 
+    private val cardsRefreshRequested = AtomicBoolean(false)
+    private val cardsRefreshImmediate = AtomicBoolean(false)
+    private val cardsRefreshRunning = AtomicBoolean(false)
+
+    /**
+     * 节流/单飞异步刷新卡片与投影（严禁在 `session/follow` 的 `flow.collect` 中同步等待 HTTP RTT）。
+     * - 阻塞式交互卡片（提问/行动卡）与 inbox 变更立即触发；
+     * - 普通 `tool/call` / `tool/result` 高频事件合并为每 220ms 最多一次，杜绝长工具轨迹拖死 follow 流。
+     */
+    private fun scheduleCardsRefresh(targetSid: String, immediate: Boolean = false) {
+        if (targetSid.isBlank() || sessionClosed) return
+        if (immediate) cardsRefreshImmediate.set(true)
+        cardsRefreshRequested.set(true)
+        if (!cardsRefreshRunning.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                while (!sessionClosed && sessionId == targetSid && cardsRefreshRequested.getAndSet(false)) {
+                    val runNow = cardsRefreshImmediate.getAndSet(false)
+                    if (!runNow) kotlinx.coroutines.delay(220)
+                    if (sessionClosed || sessionId != targetSid) break
+                    runCatching { refreshCards() }
+                }
+            } finally {
+                cardsRefreshRunning.set(false)
+                if (!sessionClosed && sessionId == targetSid && cardsRefreshRequested.get()) {
+                    scheduleCardsRefresh(targetSid, immediate = false)
+                }
+            }
+        }
+    }
+
     /** 拉取一次交互卡片投影（openSession 后与每次 follow snapshot 后调用）。 */
     suspend fun refreshCards() {
-        if (sessionId.isBlank()) return
+        val sid = sessionId
+        if (sid.isBlank()) return
         runCatching {
             val v = rpc.call("session/projections", buildJsonObject {
-                put("request", buildJsonObject { put("sessionId", sessionId) })
+                put("request", buildJsonObject { put("sessionId", sid) })
             })
+            if (sid != sessionId) return@runCatching
             val values = v["values"] as? JsonObject ?: return@runCatching
             applyProjectionValues(values, partial = false)
         }.onFailure {
@@ -2477,10 +2543,13 @@ class LiveSession(
             }
             var gotFirst = false
             flow.collect { item ->
-                // 已被更新代际取代 → 丢弃（避免旧流灌进 transcript）
-                if (gen != followGeneration.get()) return@collect
+                // 已被更新代际取代 / 已经切到别的会话 → 丢弃（避免旧流灌进 transcript）。
+                // 只比代际不够：openSession 先改 sessionId，新会话的 openFollowStream 还没起来时
+                // followGeneration 仍是旧值，这一段窗口里旧会话的 snapshot / event 会直接写进新会话
+                // （实机表现为「A 会话引用的照片/产物出现在 B 会话」并把脏数据落进 B 的缓存）。
+                if (gen != followGeneration.get() || sid != sessionId) return@collect
                 // 先应用首帧 snapshot 更新 transcript 与 itemsFlow，再触发 first.complete 唤醒调用方
-                runCatching { onFollowItem(item) }.onFailure {
+                runCatching { onFollowItem(item, sid) }.onFailure {
                     android.util.Log.e("DshLive", "onFollowItem failed", it)
                 }
                 if (!gotFirst) {
@@ -2623,9 +2692,16 @@ class LiveSession(
                 val oldJobs = followJobs.toList()
                 followJobs.clear()
                 oldJobs.forEach { it.cancel() }
+                // 立刻作废旧流代际：取消是协作式的，旧流可能还握着一帧 snapshot/event 没处理完；
+                // 同时清空跟随旧会话的流式显示队列，避免旧 token 吐到新会话里。
+                followGeneration.incrementAndGet()
+                displayQueue.clear()
+                displayAttemptId = null
                 activeFollowMuxGen = -1
                 activeFollowSessionId = ""
-                if (clearOptimistic) {
+                // 切到不同会话时必须清掉上一会话的乐观气泡/队列占位：否则上一会话里刚发出的
+                // 带图消息会挂在 B 会话底部（串会话的假消息）。同一会话重开才按 clearOptimistic 保留。
+                if (clearOptimistic || sessionId != sid) {
                     optimistic.clear()
                     pendingQueueSubmissions.clear()
                 }
@@ -2789,12 +2865,14 @@ class LiveSession(
                 val oldJobs = followJobs.toList()
                 followJobs.clear()
                 oldJobs.forEach { it.cancel() }
+                followGeneration.incrementAndGet()
+                displayQueue.clear()
+                displayAttemptId = null
                 activeFollowMuxGen = -1
                 activeFollowSessionId = ""
-                if (clearOptimistic) {
-                    optimistic.clear()
-                    pendingQueueSubmissions.clear()
-                }
+                // 新建会话：旧的乐观气泡一律不能带进新会话。
+                optimistic.clear()
+                pendingQueueSubmissions.clear()
                 queueRemoveIntent.clearAll()
                 queueSteerIntent.clearAll()
                 queueEditIntent.clearAll()
@@ -3070,11 +3148,13 @@ class LiveSession(
 
     /** Fetch whole-session stats + token usage from DSH (session/projections, unary). */
     suspend fun refreshProjections(): Boolean {
-        if (sessionId.isBlank()) return true
+        val sid = sessionId
+        if (sid.isBlank()) return true
         return runCatching {
             val v = rpc.call("session/projections", buildJsonObject {
-                put("request", buildJsonObject { put("sessionId", sessionId) })
+                put("request", buildJsonObject { put("sessionId", sid) })
             })
+            if (sid != sessionId) return@runCatching true
             val values = v["values"] as? JsonObject ?: return true
             applyProjectionValues(values, partial = false)
             true
@@ -6096,8 +6176,8 @@ class LiveSession(
             // 严格对齐 DSH InputHub：session/prompt(mode="steer") 由服务端 agent.steer 在下一 step 边界直接消化，
             // 绝不主动强发 session/cancel 中断当前正在执行的输出；并立即刷新 projections/同步临时排队条。
             scope.launch {
-                runCatching { refreshProjections() }
-                if (effectiveMode == "steer") {
+                val refreshed = runCatching { refreshProjections() }.getOrDefault(false)
+                if (effectiveMode == "steer" && (refreshed || isPromptConfirmed(id))) {
                     kotlinx.coroutines.delay(150)
                     if (pendingQueueSubmissions.removeAll { it.requestId == id }) {
                         publishQueue()
@@ -6397,11 +6477,15 @@ class LiveSession(
             val encSid = java.net.URLEncoder.encode(sid, "UTF-8")
             val body = rpc.httpGet("/api/changes.summary?sessionId=$encSid&seq=$seq")
                 ?: return null
+            // 不同会话的 seq 会撞号：回包时必须确认仍是同一个会话，
+            // 否则 A 会话的改动摘要（含图片文件）会被写进 B 会话同 seq 的条目里。
+            if (sid != sessionId) return null
             val parsed = DshDeliverables.parseChangesSummary(seq, body) ?: return null
+            if (sid != sessionId) return null
             _changesSummaryFlow.value = _changesSummaryFlow.value + (seq to parsed)
             parsed
         } finally {
-            pendingSummarySeqs.remove(seq)
+            if (sid == sessionId) pendingSummarySeqs.remove(seq)
         }
     }
 
@@ -6568,10 +6652,11 @@ class LiveSession(
                 if (total != null && total > DOWNLOAD_CHUNK_BYTES) {
                     if (total > Int.MAX_VALUE) throw IllegalStateException("文件过大（${total} 字节）")
                     val out = java.io.ByteArrayOutputStream(total.toInt())
+                    onProgress?.invoke(0L, total)
                     for ((offset, len) in downloadChunkRanges(total)) {
                         val chunkProgress: (suspend (Long, Long) -> Unit)? =
                             if (onProgress == null) null
-                            else { received, _ -> onProgress(offset + received, total) }
+                            else { received, _ -> onProgress(offset + received.coerceAtMost(len), total) }
                         val (_, parts) = rpc.callBinary(
                             "workspaceFiles/readBytes",
                             buildJsonObject {
@@ -6595,6 +6680,12 @@ class LiveSession(
                     }
                     out.toByteArray()
                 } else {
+                    val singleProgress: (suspend (Long, Long) -> Unit)? =
+                        if (onProgress == null) null
+                        else { received, rawTotal ->
+                            val resolvedTotal = rawTotal.takeIf { it > 0L } ?: (total ?: 0L)
+                            onProgress(received, resolvedTotal)
+                        }
                     val (_, attachments) = rpc.callBinary(
                         "workspaceFiles/readBytes",
                         buildJsonObject {
@@ -6603,7 +6694,7 @@ class LiveSession(
                             put("options", buildJsonObject {})
                         },
                         timeoutMs = 60_000,
-                        onProgress = onProgress,
+                        onProgress = singleProgress,
                     )
                     attachments.values.firstOrNull()
                         ?: throw IllegalStateException("服务端未返回文件内容")
@@ -6753,8 +6844,8 @@ class LiveSession(
     @Volatile private var cancelSuppressUntilMs: Long = 0L
 
     /** 立即在本地将运行态切为已停止（0ms 视觉反馈），不等待远端 RPC。 */
-    fun applyLocalCancelState() {
-        cancelSuppressUntilMs = System.currentTimeMillis() + 5_000L
+    fun applyLocalCancelState(suppressMs: Long = CANCEL_SUPPRESS_INFLIGHT_MS) {
+        cancelSuppressUntilMs = System.currentTimeMillis() + suppressMs.coerceAtLeast(1_000L)
         _runningFlow.value = false
         _turnStartTimeFlow.value = null
         _activityFlow.value = null
@@ -6835,14 +6926,15 @@ class LiveSession(
         }
         val wasRunning = _runningFlow.value || transcript.running
         val prevTurnStart = _turnStartTimeFlow.value
-        applyLocalCancelState()
+        applyLocalCancelState(CANCEL_SUPPRESS_INFLIGHT_MS)
         runCatching {
             rpc.call("session/cancel", buildJsonObject {
                 put("request", buildJsonObject { put("sessionId", sid) })
             }, timeoutMs = 15_000)
             Unit
         }.onSuccess {
-            runCatching { refreshProjections() }
+            cancelSuppressUntilMs = System.currentTimeMillis() + CANCEL_SUPPRESS_SETTLE_MS
+            scheduleCardsRefresh(sid, immediate = true)
         }.onFailure {
             cancelSuppressUntilMs = 0L
             if (wasRunning && sessionId == sid && transcript.running) {
@@ -6863,6 +6955,7 @@ class LiveSession(
     private fun clearRunnerState() {
         jobsWatchJob?.cancel()
         jobsWatchJob = null
+        stoppingCommandIds.clear()
         _jobsFlow.value = emptyList()
         _runningCommandsFlow.value = emptyList()
     }
@@ -6943,11 +7036,14 @@ class LiveSession(
      * 关闭/切会话时 [saveCache] 会立即写一次，保证不丢。
      */
     private fun scheduleCacheSave() {
-        if (cacheSavePending.getAndSet(true)) return
+        val sid = sessionId
+        if (sid.isBlank() || cacheSavePending.getAndSet(true)) return
         scope.launch {
             kotlinx.coroutines.delay(2000)
             cacheSavePending.set(false)
-            runCatching { saveCache() }
+            // 2 秒内切了会话：旧会话已经在 openSession 里存过；这里再存只会把当前（新）会话的状态
+            // 误记到旧调度上，直接跳过。
+            if (sid == sessionId) runCatching { saveCache() }
         }
     }
 
@@ -6982,7 +7078,10 @@ class LiveSession(
 
     // ------------------------------------------------------------- follow 事件路由
 
-    private suspend fun onFollowItem(item: JsonObject) {
+    private suspend fun onFollowItem(item: JsonObject, sid: String) {
+        // 旧会话的流末尾仍可能送出一帧（取消是协作式的，handle 内可能没有挂起点）：
+        // 任何写入 transcript / 投影 / 缓存之前先核对会话归属。
+        if (sid != sessionId) return
         lastFollowItemAt = System.currentTimeMillis()
         val vType = item.str("type") ?: ""
         when (vType) {
@@ -7044,6 +7143,7 @@ class LiveSession(
                 for (cid in toolCards.keys) notifiedCardIds.add(cid)
                 publishApprovals()
                 publishRunningCommands()
+                if (sid != sessionId) return
                 emitItemsChanged(force = true)
                 saveCache()
             }
@@ -7182,14 +7282,16 @@ class LiveSession(
                     if (removedPending) publishQueue()
                 }
                 if (e.type == "agent/inbox/spliced" || e.type == "agent/inbox/claimed") {
-                    scope.launch { runCatching { refreshProjections() } }
+                    scheduleCardsRefresh(sid, immediate = true)
                 }
                 // 卡片事件：投影 + 工具行双通道。
                 // 投影（userQuestions/actionCards）只收录 timed 版 ask_user_question，
                 // 普通阻塞版只出现在 tool/call 里 —— 所以必须同时从事件里构建卡片。
+                var interactiveCardEvent = false
                 if (e.type == "tool/call") {
                     val name = e.data.str("name") ?: ""
                     if (name == "ask_user_question" || name == "propose_action") {
+                        interactiveCardEvent = true
                         android.util.Log.i("DshCards", "tool/call name=$name args=${e.data.str("arguments")?.take(600)}")
                         onCardToolCall(e)
                         emitItemsChanged(force = true)
@@ -7199,11 +7301,11 @@ class LiveSession(
                 if (e.type == "tool/result" || e.type == "turn/end") {
                     rebuildUnresolvedToolCardsFromTranscript()
                 }
-                if (e.type == "tool/call" || e.type == "tool/result" ||
-                    (e.type == "user/message" &&
-                        (e.data["source"] as? JsonObject)?.str("kind") == "user-question-reply")
-                ) {
-                    runCatching { refreshCards() }
+                val isUserQuestionReply = e.type == "user/message" &&
+                    (e.data["source"] as? JsonObject)?.str("kind") == "user-question-reply"
+                if (e.type == "tool/call" || e.type == "tool/result" || isUserQuestionReply) {
+                    // 异步节流刷新投影：避免在 follow 流 collect 协程内同步阻塞等待 HTTP 30s 超时
+                    scheduleCardsRefresh(sid, immediate = interactiveCardEvent || isUserQuestionReply)
                 }
                 // 命令/skill 目录变更事件：/skills import、插件启用、预设切换后立刻让浮层数据失效，
                 // 下一次打开 `/` 浮层（或下一次发送分派）就拿到最新目录，不用重连。
@@ -7213,7 +7315,12 @@ class LiveSession(
                     invalidateSlashCatalog()
                     scope.launch { runCatching { refreshSlashCatalog(force = true) } }
                 }
-                emitItemsChanged(force = e.type == "deliverables/presented" || e.type == "workspace/changes")
+                if (sid != sessionId) return
+                emitItemsChanged(
+                    force = e.type == "deliverables/presented" ||
+                        e.type == "workspace/changes" ||
+                        e.type == "turn/end",
+                )
                 // 增量事件到达即落盘：下次打开会话时 cursor 已经追上，可直接跳过同步。
                 // 用节流避免每个 token 都写文件（见 scheduleCacheSave）。
                 scheduleCacheSave()
@@ -7244,11 +7351,8 @@ class LiveSession(
                                     displayQueue.enqueueUrgent()
                                 }
                             }
-                            if (chunk.type == "block-start" || chunk.type == "block-end" ||
-                                chunk.type == "tool-call-delta"
-                            ) {
-                                publishRunningCommands()
-                            }
+                            // 流式 tool-call-delta / block-start 仍处于 STREAMING 态，不是实际 RUNNING 的外部 Shell，
+                            // 无需在此扫描全量 transcript（等 tool/call 或 tool/result 落定再刷新运行命令）。
                             // 只标记脏，不 force：文本帧等显示泵按节拍吐，避免每帧一次重组。
                             if (chunk.type != "text-delta") emitItemsChanged()
                         }
@@ -7321,17 +7425,44 @@ class LiveSession(
 
     private val renderPumpStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private fun refreshDeliverablesIfChanged() {
+    private val deliverablesRefreshRunning = AtomicBoolean(false)
+    private val deliverablesRefreshImmediate = AtomicBoolean(false)
+
+    /**
+     * 节流/单飞异步归约交付产物：避免每条 `tool/result` 都在 `emitItemsChanged` 内同步锁表拷贝全量事件。
+     * `deliverables/presented`、`workspace/changes`、`turn/end` 及首帧快照走 `immediate = true` 立刻刷新。
+     */
+    private fun refreshDeliverablesIfChanged(immediate: Boolean = false) {
         val ver = transcript.deliverablesVersion
         if (ver == lastDeliverablesVersion) return
-        lastDeliverablesVersion = ver
-        val next = DshDeliverables.reduceFromEvents(transcript.rawEventsSnapshot())
-        _deliverablesFlow.value = next
-        val cached = _changesSummaryFlow.value
-        for (td in next.values) {
-            val seq = td.changesSeq ?: continue
-            if (!cached.containsKey(seq) && !pendingSummarySeqs.contains(seq)) {
-                scope.launch { fetchChangesSummary(seq) }
+        if (immediate) deliverablesRefreshImmediate.set(true)
+        if (!deliverablesRefreshRunning.compareAndSet(false, true)) return
+        val targetSid = sessionId
+        scope.launch {
+            try {
+                while (!sessionClosed && sessionId == targetSid) {
+                    val runNow = deliverablesRefreshImmediate.getAndSet(false)
+                    if (!runNow) kotlinx.coroutines.delay(350)
+                    if (sessionClosed || sessionId != targetSid) break
+                    val curVer = transcript.deliverablesVersion
+                    if (curVer == lastDeliverablesVersion) break
+                    lastDeliverablesVersion = curVer
+                    val next = DshDeliverables.reduceFromEvents(transcript.rawEventsSnapshot())
+                    if (sessionId != targetSid) break
+                    _deliverablesFlow.value = next
+                    val cached = _changesSummaryFlow.value
+                    for (td in next.values) {
+                        val seq = td.changesSeq ?: continue
+                        if (!cached.containsKey(seq) && !pendingSummarySeqs.contains(seq)) {
+                            scope.launch { fetchChangesSummary(seq) }
+                        }
+                    }
+                }
+            } finally {
+                deliverablesRefreshRunning.set(false)
+                if (!sessionClosed && sessionId == targetSid && transcript.deliverablesVersion != lastDeliverablesVersion) {
+                    refreshDeliverablesIfChanged(immediate = false)
+                }
             }
         }
     }
@@ -7347,7 +7478,7 @@ class LiveSession(
             _runningFlow.value = transcript.running
             _turnStartTimeFlow.value = transcript.activeTurnStartTime
         }
-        refreshDeliverablesIfChanged()
+        refreshDeliverablesIfChanged(immediate = force)
         itemsDirty.set(true)
         if (force) {
             itemsDirty.set(false)
@@ -7356,6 +7487,11 @@ class LiveSession(
     }
 
     companion object {
+        /** 终止请求在途期间的本地状态抑制时长（覆盖 15s session/cancel 超时，防止 5s 回弹）。 */
+        internal const val CANCEL_SUPPRESS_INFLIGHT_MS = 16_000L
+        /** 终止请求成功后等待 turn/end 到来的本地缓冲时长。 */
+        internal const val CANCEL_SUPPRESS_SETTLE_MS = 5_000L
+
         /** 交付文件分段下载的单窗口字节数：1 MiB，低于 Host `workspaceFiles` 默认 maxBytes（2 MiB）。 */
         internal const val DOWNLOAD_CHUNK_BYTES = 1024L * 1024L
 

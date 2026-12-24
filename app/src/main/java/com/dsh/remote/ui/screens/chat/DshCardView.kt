@@ -12,11 +12,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Check
@@ -612,6 +615,197 @@ fun DshApprovalCard(
                 }
             } else {
                 SimpleResultRow(cur.first, cur.second, successCol, dangerCol)
+            }
+        }
+    }
+}
+
+/** 通用外部 Agent 审批选项（供 Codex / Antigravity 复用原生审批卡）。 */
+data class AgentApprovalAction(
+    val id: String,
+    val label: String,
+    val primary: Boolean = false,
+    val destructive: Boolean = false,
+)
+
+/**
+ * 外部 Agent（Codex / Antigravity）原生内联审批卡。
+ *
+ * 与 [DshApprovalCard] 共享同一套中性黑白灰卡片、14dp 圆角与等宽灰底块；
+ * 关键保护：
+ * - 标题固定单行省略，杜绝把整段多行 shell 命令塞进标题；
+ * - 命令/参数区限制最大高度并支持独立纵向滚动，操作按钮永远保持在可见区域。
+ */
+@Composable
+fun AgentApprovalCard(
+    title: String,
+    hint: String,
+    detail: String,
+    actions: List<AgentApprovalAction>,
+    onAction: (String) -> Unit,
+    light: Boolean = true,
+    monospace: Boolean = true,
+    footnote: String = "",
+    modifier: Modifier = Modifier,
+) {
+    val cardBg = if (light) Color(0xFFFFFFFF) else SurfaceWhite
+    val borderCol = if (light) Color(0xFFE2E2E6) else BorderLight
+    val textCol = if (light) Color(0xFF17171A) else Color(0xFFF5F5F7)
+    val secondaryCol = if (light) Color(0xFF8B8B91) else Color(0xFF98989F)
+    val boardCol = if (light) Color(0xFFF2F2F4) else ChipBg
+    val outlineCol = if (light) Color(0xFFD8D8DE) else BorderLight
+    val primaryBg = if (light) Color(0xFF17171A) else Color(0xFFF5F5F7)
+    val primaryText = if (light) Color(0xFFFFFFFF) else Color(0xFF0A0A0C)
+    val dangerCol = if (light) Color(0xFFB3261E) else Color(0xFFFF8A80)
+    val dangerBorder = if (light) Color(0xFFF2C9C7) else Color(0xFF6B2D2B)
+    var decided by remember(title, detail) { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, borderCol),
+        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = textCol, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = title.ifBlank { "请求权限" },
+                    color = textCol,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hint.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = hint,
+                        color = secondaryCol,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (detail.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = boardCol,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = detail,
+                            color = textCol,
+                            fontSize = 12.5.sp,
+                            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                }
+            }
+
+            if (footnote.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(text = footnote, color = secondaryCol, fontSize = 11.5.sp, lineHeight = 16.sp)
+            }
+
+            Spacer(Modifier.height(14.dp))
+            if (actions.size <= 3) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    actions.forEach { act ->
+                        when {
+                            act.primary -> CardPrimaryBtn(
+                                label = act.label,
+                                bg = primaryBg,
+                                fg = primaryText,
+                                borderCol = primaryBg,
+                                modifier = Modifier.weight(1f),
+                                enabled = !decided,
+                            ) {
+                                decided = true
+                                onAction(act.id)
+                            }
+                            act.destructive -> CardOutlineBtn(
+                                label = act.label,
+                                outlineCol = dangerBorder,
+                                textCol = dangerCol,
+                                modifier = Modifier.weight(1f),
+                                enabled = !decided,
+                            ) {
+                                decided = true
+                                onAction(act.id)
+                            }
+                            else -> CardOutlineBtn(
+                                label = act.label,
+                                outlineCol = outlineCol,
+                                textCol = textCol,
+                                modifier = Modifier.weight(1f),
+                                enabled = !decided,
+                            ) {
+                                decided = true
+                                onAction(act.id)
+                            }
+                        }
+                    }
+                }
+            } else {
+                // 4 个以上选项（如 Antigravity 的 allow_once/allow_always/reject_once/reject_always）自动分两行，避免挤压截断。
+                val allowRow = actions.filterNot { it.destructive }
+                val rejectRow = actions.filter { it.destructive }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (allowRow.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            allowRow.forEach { act ->
+                                if (act.primary) {
+                                    CardPrimaryBtn(
+                                        label = act.label,
+                                        bg = primaryBg,
+                                        fg = primaryText,
+                                        borderCol = primaryBg,
+                                        modifier = Modifier.weight(1f),
+                                        enabled = !decided,
+                                    ) { decided = true; onAction(act.id) }
+                                } else {
+                                    CardOutlineBtn(
+                                        label = act.label,
+                                        outlineCol = outlineCol,
+                                        textCol = textCol,
+                                        modifier = Modifier.weight(1f),
+                                        enabled = !decided,
+                                    ) { decided = true; onAction(act.id) }
+                                }
+                            }
+                        }
+                    }
+                    if (rejectRow.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            rejectRow.forEach { act ->
+                                CardOutlineBtn(
+                                    label = act.label,
+                                    outlineCol = dangerBorder,
+                                    textCol = dangerCol,
+                                    modifier = Modifier.weight(1f),
+                                    enabled = !decided,
+                                ) { decided = true; onAction(act.id) }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

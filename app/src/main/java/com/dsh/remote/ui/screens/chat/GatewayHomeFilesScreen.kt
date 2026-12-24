@@ -1055,7 +1055,7 @@ internal fun GatewayHomeFilesPage(
                         text = topTask.progressDetailText,
                         color = palette.secondaryText,
                         fontSize = 11.sp,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(5.dp))
@@ -1378,7 +1378,7 @@ private fun HomeFileListRow(
                         text = downloadTask.progressDetailText,
                         color = palette.accentBlue,
                         fontSize = 12.sp,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(4.dp))

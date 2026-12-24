@@ -15,6 +15,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dsh.remote.BuildConfig
 import com.dsh.remote.SshKeyStore
+import com.dsh.remote.antigravity.AntigravityChatController
+import com.dsh.remote.codex.CodexChatController
 import com.dsh.remote.download.DownloadFormat
 import com.dsh.remote.download.DownloadHistoryStore
 import com.dsh.remote.download.DownloadPhase
@@ -41,6 +43,9 @@ import com.dsh.remote.gateway.DshSettingsSnapshot
 import com.dsh.remote.gateway.GatewayEntry
 import com.dsh.remote.gateway.GatewayRegistry
 import com.dsh.remote.gateway.LiveSession
+import com.dsh.remote.gateway.RemoteAgentHostCallbacks
+import com.dsh.remote.gateway.RemoteAgentLiveSnapshot
+import com.dsh.remote.gateway.RemoteHostSnapshotCache
 import com.dsh.remote.gateway.TerminalWsCallbacks
 import com.dsh.remote.gateway.TerminalWsStream
 import com.dsh.remote.gateway.LocalFirstOverlay
@@ -330,9 +335,15 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         DshNotificationManager.clearStaleDownloads(app)
         // 恢复今日统计（含进程被杀时未结算的运行区间）
         runCatching { DailyUsageTracker.onAppStart(app, System.currentTimeMillis()) }
-        // 岛动作回调注入：live 提供者 / 打开会话 / 划掉冷却
+        // 岛动作回调注入：live 提供者 / 远端桌面多态分发器 / 打开会话 / 划掉冷却
         IslandActionReceiver.liveProvider = { activeLive }
-        IslandActionReceiver.openSession = { sid -> if (sid.isNotBlank()) openHistorical(sid) }
+        IslandActionReceiver.remoteActionHandlerProvider = { activeCodexController ?: activeAntigravityController }
+        IslandActionReceiver.openSession = { sid ->
+            if (sid.isNotBlank()) {
+                val remote = activeCodexController ?: activeAntigravityController
+                if (remote != null) remote.handleOpenSession(sid) else openHistorical(sid)
+            }
+        }
         IslandActionReceiver.onDismiss = { islandPublisher?.onDismissed() }
         registerNetworkMonitor(app)
         startAppUpdatePolling()
@@ -1192,6 +1203,25 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     var activeLive by mutableStateOf<LiveSession?>(null)
         private set
 
+    /** 当前选中的 Codex 桌面/远程主机（与 activeLive 互斥）。 */
+    var activeCodexEntry by mutableStateOf<GatewayEntry?>(null)
+        private set
+
+    /** 全局托管的 Codex 控制器（退后台不断联、支持流体云一键操作）。 */
+    var activeCodexController by mutableStateOf<CodexChatController?>(null)
+        private set
+
+    /** 当前选中的 Antigravity 桌面/远程主机（与 activeLive / activeCodexEntry 互斥）。 */
+    var activeAntigravityEntry by mutableStateOf<GatewayEntry?>(null)
+        private set
+
+    /** 全局托管的 Antigravity 控制器（退后台不断联、支持流体云一键操作）。 */
+    var activeAntigravityController by mutableStateOf<AntigravityChatController?>(null)
+        private set
+
+    private val remoteSnapshotCache by lazy { RemoteHostSnapshotCache(getApplication()) }
+    @Volatile private var latestRemoteAgentSnapshot: RemoteAgentLiveSnapshot? = null
+
     /** 当前聊天页对应的连接名 */
     var activeEntryName by mutableStateOf("")
         private set
@@ -1304,7 +1334,135 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             adopt = adopt,
         )
         upsert(entry)
-        if (activeLive == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
+        return entry
+    }
+
+    /** 为 Codex / Antigravity 网关模式构造共享的 QuayRemote E2EE 传输提供者（复用账号登录态、LAN 探测与指纹固定）。 */
+    fun createRemoteGatewaySessionProvider(entry: GatewayEntry): com.dsh.remote.gateway.RemoteGatewaySessionProvider =
+        com.dsh.remote.gateway.RemoteGatewaySessionProvider(
+            entry = entry,
+            context = getApplication(),
+            accountStore = quayAccountStore,
+            identityPinStore = com.dsh.remote.net.HostIdentityPinStore.forContext(getApplication()),
+            onPskRenewed = { newPsk ->
+                viewModelScope.launch {
+                    val latest = registry.entries.firstOrNull { it.id == entry.id } ?: entry
+                    if (latest.e2ePsk != newPsk) {
+                        upsert(latest.copy(e2ePsk = newPsk))
+                    }
+                }
+            },
+        )
+
+    /** 读取当前已登录 QuayRemote 账号下的宿主机列表（供 Codex / Antigravity 网关表单一键绑定）。 */
+    suspend fun loadQuayAccountHosts(): List<com.dsh.remote.quayremote.QuayRemoteModels.Host> {
+        val session = quayAccountStore.load()
+        if (!session.isLoggedIn) return emptyList()
+        val client = com.dsh.remote.quayremote.QuayRemoteClient(baseUrl = session.baseUrl)
+        val res = client.fetchHosts(session.sessionCookie)
+        return if (res.ok) res.hosts else emptyList()
+    }
+
+    /**
+     * 添加 Codex 远程主机：支持 QuayRemote 网关（LAN 直连 / 多中继 E2EE）与 SSH 隧道双模式。
+     */
+    fun addCodex(
+        name: String,
+        sshHost: String = "",
+        codexPath: String = "",
+        codexCwd: String = "",
+        codexPort: Int = 0,
+        codexEnv: String = "",
+        password: String = "",
+        keyName: String = "",
+        remoteTransport: String = com.dsh.remote.gateway.REMOTE_TRANSPORT_SSH,
+        url: String = "",
+        accountHostId: String = "",
+        connectPassword: String = "",
+        e2ePsk: String = "",
+        allowInsecureTls: Boolean = false,
+    ): GatewayEntry {
+        val extractedPsk = e2ePsk.trim().ifBlank { com.dsh.remote.gateway.extractFragmentPsk(url) }
+        val (cleanUrl, _) = com.dsh.remote.gateway.normalizeGatewayUrlAndToken(url)
+        val isGw = remoteTransport.equals(com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY, ignoreCase = true)
+        val fallbackName = if (isGw) {
+            accountHostId.trim().ifBlank { cleanUrl.ifBlank { "Codex 网关" } }
+        } else {
+            sshHost.trim()
+        }
+        val entry = GatewayEntry(
+            id = UUID.randomUUID().toString(),
+            kind = ConnectionKind.CODEX,
+            name = name.trim().ifBlank { fallbackName },
+            sshHost = if (isGw) "" else sshHost.trim(),
+            codexPath = if (isGw) "" else codexPath.trim(),
+            codexCwd = codexCwd.trim(),
+            codexPort = if (isGw) 0 else codexPort.coerceAtLeast(0),
+            codexEnv = if (isGw) "" else codexEnv.trim(),
+            password = if (isGw) "" else password,
+            keyName = if (isGw) "" else keyName,
+            remoteTransport = if (isGw) com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY else com.dsh.remote.gateway.REMOTE_TRANSPORT_SSH,
+            url = if (isGw) cleanUrl else "",
+            accountHostId = if (isGw) accountHostId.trim().trim('/') else "",
+            connectPassword = if (isGw) connectPassword else "",
+            e2ePsk = if (isGw) extractedPsk else "",
+            allowInsecureTls = if (isGw) allowInsecureTls else false,
+        )
+        upsert(entry)
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) {
+            openCodex(entry)
+        }
+        return entry
+    }
+
+    /** 添加 Antigravity 桌面/远程主机：支持 QuayRemote 网关（LAN 直连 / 多中继 E2EE）与 SSH 隧道双模式。 */
+    fun addAntigravity(
+        name: String,
+        sshHost: String = "",
+        antigravityPath: String = "",
+        antigravityCwd: String = "",
+        useDesktopData: Boolean = true,
+        password: String = "",
+        keyName: String = "",
+        remoteTransport: String = com.dsh.remote.gateway.REMOTE_TRANSPORT_SSH,
+        url: String = "",
+        accountHostId: String = "",
+        connectPassword: String = "",
+        e2ePsk: String = "",
+        allowInsecureTls: Boolean = false,
+    ): GatewayEntry {
+        val extractedPsk = e2ePsk.trim().ifBlank { com.dsh.remote.gateway.extractFragmentPsk(url) }
+        val (cleanUrl, _) = com.dsh.remote.gateway.normalizeGatewayUrlAndToken(url)
+        val isGw = remoteTransport.equals(com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY, ignoreCase = true)
+        val fallbackName = if (isGw) {
+            accountHostId.trim().ifBlank { cleanUrl.ifBlank { "Antigravity 网关" } }
+        } else {
+            sshHost.trim()
+        }
+        val entry = GatewayEntry(
+            id = UUID.randomUUID().toString(),
+            kind = ConnectionKind.ANTIGRAVITY,
+            name = name.trim().ifBlank { fallbackName },
+            sshHost = if (isGw) "" else sshHost.trim(),
+            antigravityPath = if (isGw) "" else antigravityPath.trim(),
+            antigravityCwd = antigravityCwd.trim(),
+            antigravityUseDesktopData = useDesktopData,
+            antigravityAppDataDir = if (useDesktopData) "antigravity" else "antigravity-cli",
+            antigravityDesktopMigrated = true,
+            password = if (isGw) "" else password,
+            keyName = if (isGw) "" else keyName,
+            remoteTransport = if (isGw) com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY else com.dsh.remote.gateway.REMOTE_TRANSPORT_SSH,
+            url = if (isGw) cleanUrl else "",
+            accountHostId = if (isGw) accountHostId.trim().trim('/') else "",
+            connectPassword = if (isGw) connectPassword else "",
+            e2ePsk = if (isGw) extractedPsk else "",
+            allowInsecureTls = if (isGw) allowInsecureTls else false,
+        )
+        upsert(entry)
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) {
+            openAntigravity(entry)
+        }
         return entry
     }
 
@@ -1327,7 +1485,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             e2ePsk = extractedPsk,
         )
         upsert(entry)
-        if (activeLive == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
         return entry
     }
 
@@ -1349,7 +1507,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             accountHostId = accountHostId.trim(),
         )
         upsert(entry)
-        if (activeLive == null) {
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) {
             connectAndChat(entry, freshSession = startupSessionMode == "new", accountTicket = ticket)
         } else {
             switchHost(entry, accountTicket = ticket)
@@ -1399,7 +1557,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         upsert(entry)
-        if (activeLive == null) {
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) {
             connectAndChat(entry, freshSession = startupSessionMode == "new")
         } else if (activeLive?.entryId == entry.id) {
             closeActiveOnly()
@@ -1474,6 +1632,24 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                     adopt = adopt,
                 )
             }
+            ConnectionKind.CODEX -> {
+                val sshHost = raw.removePrefix("ssh://")
+                GatewayEntry(
+                    id = UUID.randomUUID().toString(),
+                    kind = ConnectionKind.CODEX,
+                    name = name.trim().ifBlank { sshHost },
+                    sshHost = sshHost,
+                )
+            }
+            ConnectionKind.ANTIGRAVITY -> {
+                val sshHost = raw.removePrefix("ssh://")
+                GatewayEntry(
+                    id = UUID.randomUUID().toString(),
+                    kind = ConnectionKind.ANTIGRAVITY,
+                    name = name.trim().ifBlank { sshHost },
+                    sshHost = sshHost,
+                )
+            }
             ConnectionKind.LOCAL -> GatewayEntry(
                 id = UUID.randomUUID().toString(),
                 kind = ConnectionKind.LOCAL,
@@ -1482,7 +1658,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         upsert(entry)
-        if (activeLive == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
         return entry
     }
 
@@ -1520,6 +1696,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 ConnectionKind.SSH -> tester.testSsh(entry)
                 ConnectionKind.GATEWAY -> tester.testGateway(entry)
                 ConnectionKind.LOCAL -> tester.testLocal(getApplication(), entry)
+                ConnectionKind.CODEX -> tester.testCodex(entry, ::createRemoteGatewaySessionProvider)
+                ConnectionKind.ANTIGRAVITY -> tester.testAntigravity(entry, ::createRemoteGatewaySessionProvider)
             }
             testReport = testReport + (entry.id to report)
             testing = null
@@ -1538,8 +1716,17 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         /** 账号免密绑定票据：一次性即时连接用，不持久化（过期作废）。 */
         accountTicket: String = "",
     ) {
+        if (entry.kind == ConnectionKind.CODEX) {
+            openCodex(entry)
+            return
+        }
+        if (entry.kind == ConnectionKind.ANTIGRAVITY) {
+            openAntigravity(entry)
+            return
+        }
         // 已连上就不重复连；但只有「已就绪」才算，正在连/连接卡死时允许重入
         if (activeLive != null) return
+        if (activeCodexEntry != null || activeAntigravityEntry != null) closeActiveOnly()
         connectJob?.cancel()
         showConnectingBanner("正在连接中…")
         activeEntryName = entry.name
@@ -1569,6 +1756,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 var accountCleanUrl = ""
                 var accountModeAtConnect = connectionMode
                 when (entry.kind) {
+                    ConnectionKind.CODEX -> return@launch
+                    ConnectionKind.ANTIGRAVITY -> return@launch
                     ConnectionKind.SSH -> {
                         val connector = SshTunnelConnector(
                             sshHost = entry.sshHost,
@@ -2117,6 +2306,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                     },
                     refreshLink = refreshLink@{
                         when (entry.kind) {
+                            ConnectionKind.CODEX -> false
+                            ConnectionKind.ANTIGRAVITY -> false
                             ConnectionKind.SSH -> {
                                 val connector = tunnel ?: return@refreshLink false
                                 val authorityBefore = connector.currentAuthority()
@@ -3367,6 +3558,13 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         accountAuthBusy = false
         accountAuthStatus = null
         val prev = activeLive
+        val prevCodex = activeCodexController
+        val prevAgy = activeAntigravityController
+        activeCodexEntry = null
+        activeCodexController = null
+        activeAntigravityEntry = null
+        activeAntigravityController = null
+        latestRemoteAgentSnapshot = null
         stopAgentPresetSync()
         cancelAllActiveDownloads()
         activeLive = null
@@ -3385,6 +3583,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         DshNotificationManager.activeSessionId = ""
         DshKeepAliveService.stop(getApplication())
         prev?.close()
+        prevCodex?.close()
+        prevAgy?.close()
         runtimeLaunchToken = null
         modelCatalog.value = null
         defaultModel.value = null
@@ -3392,8 +3592,125 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         permission.value = null
     }
 
+    private fun createRemoteHostCallbacks(): RemoteAgentHostCallbacks = object : RemoteAgentHostCallbacks {
+        override fun onSnapshotChanged(snapshot: RemoteAgentLiveSnapshot, urgent: Boolean) {
+            latestRemoteAgentSnapshot = snapshot
+            if (snapshot.activeSessionId.isNotBlank()) {
+                DshNotificationManager.activeSessionId = snapshot.activeSessionId
+            }
+            val pub = islandPublisher ?: return
+            pub.setDevice(snapshot.hostName, online = snapshot.connected)
+            if (urgent) pub.flushNow() else pub.scheduleMerge()
+        }
+
+        override fun onNotificationEvent(event: DshNotificationEvent) {
+            DshNotificationManager.postEvent(getApplication(), event)
+        }
+
+        override fun onClearSessionNotifications(sessionId: String) {
+            if (sessionId.isNotBlank()) {
+                DshNotificationManager.clearSessionNotifications(getApplication(), sessionId)
+            }
+        }
+    }
+
+    private fun bindRemoteIsland(hostName: String) {
+        islandPublisher?.stop()
+        islandCollectJob?.cancel()
+        val app = getApplication<Application>()
+        val source = IslandSource(
+            context = app,
+            scope = viewModelScope,
+            live = null,
+            remoteSnapshotProvider = { latestRemoteAgentSnapshot },
+        )
+        source.appForeground = DshNotificationManager.isAppInForeground
+        source.deviceName = hostName
+        val publisher = IslandPublisher(app, viewModelScope, source)
+        islandPublisher = publisher
+        publisher.start()
+    }
+
+    /** 进入 Codex 桌面/远程会话页（控制器由 ViewModel 全局托管）。 */
+    fun openCodex(entry: GatewayEntry) {
+        if (activeLive == null && activeCodexEntry?.id == entry.id && activeCodexController != null) {
+            activeCodexEntry = entry
+            _lastEntry = entry
+            activeEntryName = entry.name
+            return
+        }
+        if (activeLive != null || activeCodexEntry != null || activeAntigravityEntry != null) closeActiveOnly()
+        pendingAccountTicket = ""
+        activeCodexEntry = entry
+        activeEntryName = entry.name
+        _lastEntry = entry
+        prefs.edit().putString("lastEntryId", entry.id).apply()
+        inChat = true
+        bannerDismissJob?.cancel()
+        connectionBannerText = null
+        connectionBannerBusy = false
+        connectionBannerSuccess = false
+        connectionBannerError = false
+        val controller = CodexChatController(
+            hostCallbacks = createRemoteHostCallbacks(),
+            snapshotCache = remoteSnapshotCache,
+            gatewayProviderFactory = ::createRemoteGatewaySessionProvider,
+        )
+        activeCodexController = controller
+        bindRemoteIsland(entry.name.ifBlank { entry.accountHostId.ifBlank { entry.url.ifBlank { entry.sshHost } } })
+        controller.setForeground(DshNotificationManager.isAppInForeground)
+        controller.connect(entry)
+    }
+
+    /** 进入 Antigravity 桌面/远程会话页（控制器由 ViewModel 全局托管）。 */
+    fun openAntigravity(entry: GatewayEntry) {
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry?.id == entry.id && activeAntigravityController != null) {
+            activeAntigravityEntry = entry
+            _lastEntry = entry
+            activeEntryName = entry.name
+            return
+        }
+        if (activeLive != null || activeCodexEntry != null || activeAntigravityEntry != null) closeActiveOnly()
+        pendingAccountTicket = ""
+        activeAntigravityEntry = entry
+        activeEntryName = entry.name
+        _lastEntry = entry
+        prefs.edit().putString("lastEntryId", entry.id).apply()
+        inChat = true
+        bannerDismissJob?.cancel()
+        connectionBannerText = null
+        connectionBannerBusy = false
+        connectionBannerSuccess = false
+        connectionBannerError = false
+        val controller = AntigravityChatController(
+            hostCallbacks = createRemoteHostCallbacks(),
+            snapshotCache = remoteSnapshotCache,
+            gatewayProviderFactory = ::createRemoteGatewaySessionProvider,
+        )
+        activeAntigravityController = controller
+        bindRemoteIsland(entry.name.ifBlank { entry.accountHostId.ifBlank { entry.url.ifBlank { entry.sshHost } } })
+        controller.setForeground(DshNotificationManager.isAppInForeground)
+        controller.connect(entry)
+    }
+
     /** 切换主机：不退回网关列表，直接重连目标主机并沿用启动会话策略。 */
     fun switchHost(entry: GatewayEntry, accountTicket: String = "") {
+        if (entry.kind == ConnectionKind.CODEX) {
+            pendingNewSessionRequest = null
+            pendingHistoricalSessionId = null
+            queuedComposerInput = null
+            sessionNavigationGeneration++
+            openCodex(entry)
+            return
+        }
+        if (entry.kind == ConnectionKind.ANTIGRAVITY) {
+            pendingNewSessionRequest = null
+            pendingHistoricalSessionId = null
+            queuedComposerInput = null
+            sessionNavigationGeneration++
+            openAntigravity(entry)
+            return
+        }
         if (activeLive?.entryId == entry.id) return
         // 换主机后旧的会话导航意图失效，新主机按自己的恢复策略进入。
         pendingNewSessionRequest = null
@@ -3453,8 +3770,30 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             entry
         }
+        if (normalized.kind == ConnectionKind.CODEX) {
+            update(normalized)
+            if (activeCodexEntry?.id == normalized.id) {
+                _lastEntry = normalized
+                activeEntryName = normalized.name
+                activeCodexEntry = normalized
+                activeCodexController?.connect(normalized, preserveSession = true)
+            }
+            return
+        }
+        if (normalized.kind == ConnectionKind.ANTIGRAVITY) {
+            update(normalized)
+            if (activeAntigravityEntry?.id == normalized.id) {
+                _lastEntry = normalized
+                activeEntryName = normalized.name
+                activeAntigravityEntry = normalized
+                activeAntigravityController?.connect(normalized, preserveSession = true)
+            }
+            return
+        }
         update(normalized)
-        if (activeLive?.entryId == normalized.id || activeLive == null) {
+        if (activeLive?.entryId == normalized.id ||
+            (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null)
+        ) {
             closeActiveOnly()
             connectAndChat(normalized, freshSession = false)
         }
@@ -3494,9 +3833,15 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         refreshRemoteGatewayStatus()
         DshNotificationManager.isAppInForeground = true
         com.dsh.remote.device.DeviceControlOverlay.setAppInForeground(app, true)
-        islandPublisher?.setForeground(true, activeLive?.sessionId.orEmpty())
+        val activeSidForIsland = activeLive?.sessionId
+            ?: activeCodexController?.state?.activeThreadId
+            ?: activeAntigravityController?.state?.activeSessionId
+            ?: ""
+        islandPublisher?.setForeground(true, activeSidForIsland)
         refreshNotificationPermission()
         DshKeepAliveService.stop(app)
+        activeCodexController?.setForeground(true)
+        activeAntigravityController?.setForeground(true)
         // 用户从系统「允许安装未知应用」授权页返回后，自动续接调起安装器
         if (appUpdateState.needsUnknownSourcePermission &&
             AppUpdateDownloader.canRequestPackageInstalls(app) &&
@@ -3530,11 +3875,41 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         DshNotificationManager.isAppInForeground = false
         com.dsh.remote.device.DeviceControlOverlay.setAppInForeground(app, false)
-        islandPublisher?.setForeground(false, activeLive?.sessionId.orEmpty())
+        val activeSidForBg = activeLive?.sessionId
+            ?: activeCodexController?.state?.activeThreadId
+            ?: activeAntigravityController?.state?.activeSessionId
+            ?: ""
+        val remoteConnected = activeCodexController?.state?.connected == true ||
+            activeAntigravityController?.state?.connected == true
+        islandPublisher?.setForeground(false, activeSidForBg)
         islandPublisher?.setDevice(
             _lastEntry?.name.orEmpty(),
-            online = activeLive?.status?.value?.startsWith("ready", ignoreCase = true) == true,
+            online = (activeLive?.status?.value?.startsWith("ready", ignoreCase = true) == true) || remoteConnected,
         )
+        activeCodexController?.setForeground(false)
+        activeAntigravityController?.setForeground(false)
+        val codexCtrl = activeCodexController
+        val agyCtrl = activeAntigravityController
+        if (codexCtrl != null && codexCtrl.state.connected) {
+            val runningCount = codexCtrl.state.runningThreadIds.size
+                .coerceAtLeast(if (codexCtrl.state.running) 1 else 0)
+            DshKeepAliveService.startOrUpdate(
+                context = app,
+                hostName = activeCodexEntry?.name.orEmpty().ifBlank { "Codex 桌面" },
+                runningCount = runningCount,
+            )
+            return
+        }
+        if (agyCtrl != null && agyCtrl.state.connected) {
+            val runningCount = agyCtrl.state.runningSessionIds.size
+                .coerceAtLeast(if (agyCtrl.state.running) 1 else 0)
+            DshKeepAliveService.startOrUpdate(
+                context = app,
+                hostName = activeAntigravityEntry?.name.orEmpty().ifBlank { "Antigravity 桌面" },
+                runningCount = runningCount,
+            )
+            return
+        }
         val live = activeLive ?: return
         val runningCount = live.sessionsFlow.value.count { it.running }
             .coerceAtLeast(if (live.runningFlow.value) 1 else 0)
@@ -6153,9 +6528,13 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 中断运行中的外部进程：后台作业调 `job/kill`，前台正在执行的 Shell 调 `session/cancel`。 */
+    /** 中断运行中的外部进程：后台作业调 `job/kill`，前台正在执行的 Shell 调 `session/cancel`（带即时 stopping 反馈）。 */
     fun interruptRunningCommand(cmd: LiveSession.RunningCommandItem) {
         val live = activeLive ?: return
+        if (cmd.source != "job") {
+            live.markCommandStopping(cmd.id, true)
+            live.applyLocalCancelState()
+        }
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             if (cmd.source == "job") {
                 live.killJob(cmd.id).onSuccess {
@@ -6166,10 +6545,11 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                     actionUndo = null
                 }
             } else {
-                runCatching { live.cancel() }.onSuccess {
+                live.cancelOptimistic().onSuccess {
                     actionMessage = "已中断当前命令"
                     actionUndo = null
                 }.onFailure { e ->
+                    live.markCommandStopping(cmd.id, false)
                     actionMessage = "中断失败：${e.message ?: "未知错误"}"
                     actionUndo = null
                 }
@@ -9197,6 +9577,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         val job = viewModelScope.launch(Dispatchers.IO) {
             var lastNotifyAt = 0L
             var lastPercent = -2
+            var lastHadSpeed = false
             val rateEstimator = DownloadRateEstimator()
             try {
             val result = fetch { received, rawTotal ->
@@ -9218,10 +9599,14 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                         )
                 }
                 val percent = DownloadFormat.percent(received, total) ?: -1
-                // 未知总长时按时间窗刷新，已知百分比时只在百分比变化时刷新，兼顾流畅与省电
-                if (now - lastNotifyAt >= 400L && (percent != lastPercent || percent < 0)) {
+                val speedAppeared = !lastHadSpeed && speedBps != null
+                // 速度刚就绪、百分比变化、未知总长或距上次通知满 1 秒时刷新，确保大文件慢速下载也能实时看到速度与 ETA
+                val shouldNotify = (now - lastNotifyAt >= 400L && (percent != lastPercent || percent < 0 || speedAppeared)) ||
+                    (now - lastNotifyAt >= 1_000L)
+                if (shouldNotify) {
                     lastNotifyAt = now
                     lastPercent = percent
+                    lastHadSpeed = speedBps != null
                     DshNotificationManager.postDownloadProgress(
                         app, key, safeName, received, total, speedBps, etaSeconds,
                     )
@@ -9445,6 +9830,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             var lastUiAt = 0L
             var lastNotifyAt = 0L
             var lastPercent = -2
+            var lastHadSpeed = false
+            var lastHadTotal = expectedTotal > 0L
             val rateEstimator = DownloadRateEstimator()
             try {
                 val metaResult = fetchToFile(tmpFile) { received, rawTotal ->
@@ -9452,8 +9839,11 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                     val now = System.currentTimeMillis()
                     val (speedBps, etaSeconds) = rateEstimator.onProgress(received, total, now)
                     val finishedChunk = total > 0L && received >= total
-                    if (now - lastUiAt >= 250L || finishedChunk) {
+                    val speedAppeared = !lastHadSpeed && speedBps != null
+                    val totalAppeared = !lastHadTotal && total > 0L
+                    if (now - lastUiAt >= 250L || finishedChunk || speedAppeared || totalAppeared) {
                         lastUiAt = now
+                        if (total > 0L) lastHadTotal = true
                         withContext(Dispatchers.Main.immediate) {
                             val cur = downloadTasks[key] ?: return@withContext
                             if (cur.phase != DownloadPhase.RUNNING) return@withContext
@@ -9469,9 +9859,12 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     val percent = DownloadFormat.percent(received, total) ?: -1
-                    if (now - lastNotifyAt >= 500L && (percent != lastPercent || percent < 0)) {
+                    val shouldNotify = (now - lastNotifyAt >= 400L && (percent != lastPercent || percent < 0 || speedAppeared)) ||
+                        (now - lastNotifyAt >= 1_000L)
+                    if (shouldNotify) {
                         lastNotifyAt = now
                         lastPercent = percent
+                        lastHadSpeed = speedBps != null
                         DshNotificationManager.postDownloadProgress(
                             app, key, safeName, received, total, speedBps, etaSeconds,
                         )
@@ -9711,11 +10104,14 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                     )
             }
             if (cached != null) {
+                val cachedProgress: (suspend (Long, Long) -> Unit)? = onProgress?.let { cb ->
+                    { received, rawTotal -> cb(received, rawTotal.takeIf { it > 0L } ?: cached.sizeBytes) }
+                }
                 val dl = client.downloadArtifact(
                     artifactId = cached.id,
                     botId = cached.botId.takeIf { it.isNotBlank() } ?: targetBot?.id,
                     filename = baseName.ifBlank { cached.effectiveFilename },
-                    onProgress = onProgress,
+                    onProgress = cachedProgress,
                 )
                 if (dl.isSuccess && dl.getOrThrow().bytes.isNotEmpty()) {
                     return@withContext Result.success(dl.getOrThrow().bytes)
@@ -9731,11 +10127,14 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 if (pub.isSuccess) {
                     val created = pub.getOrThrow()
+                    val createdProgress: (suspend (Long, Long) -> Unit)? = onProgress?.let { cb ->
+                        { received, rawTotal -> cb(received, rawTotal.takeIf { it > 0L } ?: created.sizeBytes) }
+                    }
                     val dl = client.downloadArtifact(
                         artifactId = created.id,
                         botId = targetBot.id,
                         filename = baseName.ifBlank { created.effectiveFilename },
-                        onProgress = onProgress,
+                        onProgress = createdProgress,
                     )
                     if (dl.isSuccess && dl.getOrThrow().bytes.isNotEmpty()) {
                         return@withContext Result.success(dl.getOrThrow().bytes)
@@ -9743,7 +10142,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        live.downloadDeliverableBytes(path)
+        live.downloadDeliverableBytes(path, onProgress)
     }
 
     fun saveBotRoutine(

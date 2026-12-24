@@ -98,8 +98,14 @@ data class DownloadTaskState(
             append(percentText)
             append(" · ")
             append(sizeText)
-            speedBps?.let { append(" · ${DownloadFormat.speedText(it)}") }
-            if (bytesTotal > 0L) etaSeconds?.let { append(" · 剩余 ${DownloadFormat.etaText(it)}") }
+            if (phase == DownloadPhase.SAVING) {
+                append(" · 正在保存…")
+            } else {
+                DownloadFormat.speedText(speedBps).takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                if (bytesTotal > 0L) {
+                    DownloadFormat.etaText(etaSeconds).takeIf { it.isNotBlank() }?.let { append(" · 剩余 $it") }
+                }
+            }
         }
 }
 
@@ -121,6 +127,11 @@ class DownloadRateEstimator(
 
     /** 喂入一次进度样本，返回当前 (每秒字节数, 剩余秒数)；无法估算时对应值为 null。 */
     fun onProgress(received: Long, total: Long, nowMs: Long): Pair<Long?, Long?> {
+        // 回落通道重启下载时已收字节会归零，清空旧窗口避免速度/ETA 被污染
+        if (samples.isNotEmpty() && received < samples.last().bytes) {
+            samples.clear()
+            smoothedBps = 0L
+        }
         samples.addLast(Sample(nowMs, received))
         while (samples.size > 2 && samples.first().atMs < nowMs - windowMs) samples.removeFirst()
 

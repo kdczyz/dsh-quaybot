@@ -9,6 +9,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
@@ -63,33 +65,99 @@ internal fun chatJumpArrowBottomPx(
     gapPx: Int,
 ): Int = -(bottomInsetPx + barPaddingPx + stackHeightPx + gapPx)
 
+internal fun isForwardListAtLatest(
+    totalItemsCount: Int,
+    lastVisibleIndex: Int,
+    lastVisibleEndPx: Int,
+    contentEndPx: Int,
+    canScrollForward: Boolean,
+    thresholdPx: Int,
+): Boolean {
+    if (totalItemsCount <= 0 || !canScrollForward) return true
+    if (lastVisibleIndex < 0) return true
+    if (lastVisibleIndex < totalItemsCount - 1) return false
+    return lastVisibleEndPx - contentEndPx <= thresholdPx
+}
+
+private fun isListAtLatest(
+    listState: LazyListState,
+    reverseLayout: Boolean,
+    thresholdPx: Int,
+): Boolean {
+    if (reverseLayout) {
+        return isInvertedListAtLatest(
+            firstVisibleIndex = listState.firstVisibleItemIndex,
+            firstVisibleOffsetPx = listState.firstVisibleItemScrollOffset,
+            thresholdPx = thresholdPx,
+        )
+    }
+    val layoutInfo = listState.layoutInfo
+    val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+    val contentEndPx = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
+    return isForwardListAtLatest(
+        totalItemsCount = layoutInfo.totalItemsCount,
+        lastVisibleIndex = lastVisible?.index ?: -1,
+        lastVisibleEndPx = lastVisible?.let { it.offset + it.size } ?: 0,
+        contentEndPx = contentEndPx,
+        canScrollForward = listState.canScrollForward,
+        thresholdPx = thresholdPx,
+    )
+}
+
+internal suspend fun scrollToForwardLatest(
+    listState: LazyListState,
+    animate: Boolean = true,
+) {
+    val total = listState.layoutInfo.totalItemsCount
+    if (total <= 0) return
+    val lastIndex = total - 1
+    if (animate) {
+        listState.animateScrollToItem(lastIndex)
+    } else {
+        listState.scrollToItem(lastIndex)
+    }
+    val layoutInfo = listState.layoutInfo
+    val lastItem = layoutInfo.visibleItemsInfo.lastOrNull { it.index == lastIndex } ?: return
+    val contentEnd = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
+    val overflow = (lastItem.offset + lastItem.size) - contentEnd
+    if (overflow > 0) {
+        if (animate) {
+            listState.animateScrollBy(overflow.toFloat())
+        } else {
+            listState.scrollBy(overflow.toFloat())
+        }
+    }
+}
+
 /**
  * 会话栏右下/居中的「回到底部」悬浮箭头（贴在被调方用 offset 摆到输入栏正上方）。
  *
  * 行为：
+ * - 支持倒置列表（DSH，`reverseLayout = true`，索引 0 = 最新）与正向列表（Codex / Antigravity，`reverseLayout = false`，末项 = 最新）；
  * - 用户上滑离开底部（超出 [ChatBottomThresholdDp] 容差）时淡入 + 缩放进场，落回底部自动淡出；
- * - 点击后调用 [scrollToLatest] 柔和滚回索引 0（倒置列表的最新一条），无需补溢出像素；
+ * - 点击后平滑滚动回最新消息底部（正向列表遇到长回复溢出时自动补齐剩余像素）；
  * - 只订阅 `listState.layoutInfo`（snapshotFlow），流式吐字期间不触发本组件外的任何重组。
  *
- * 隐藏时机：停在最新端（[isInvertedListAtLatest] 对空列表返回 true）；侧边栏拉开时主页面整体右移，
+ * 隐藏时机：停在最新端（空列表返回 true）；侧边栏拉开时主页面整体右移，
  * 箭头跟着一起移出屏幕，不需要额外做显隐。
  */
 @Composable
 internal fun ChatJumpToLatestButton(
     listState: LazyListState,
     modifier: Modifier = Modifier,
+    reverseLayout: Boolean = true,
 ) {
     val density = LocalDensity.current
     val thresholdPx = remember(density) { with(density) { ChatBottomThresholdDp.roundToPx() } }
-    var atBottom by remember { mutableStateOf(true) }
-    LaunchedEffect(listState, thresholdPx) {
+    var atBottom by remember(listState, reverseLayout) { mutableStateOf(true) }
+    LaunchedEffect(listState, reverseLayout, thresholdPx) {
         // 离开底部要滞后 120ms 再亮箭头：自动跟随新消息的那 200ms 滚动动画里，视口必然经过
         // “不在底部”的几个中间帧，不压这一下箭头会在每条新消息时闪一下（这里重查一次当前布局，
         // 只有真的还停在中间才亮）。
         snapshotFlow {
-            isInvertedListAtLatest(
-                firstVisibleIndex = listState.firstVisibleItemIndex,
-                firstVisibleOffsetPx = listState.firstVisibleItemScrollOffset,
+            isListAtLatest(
+                listState = listState,
+                reverseLayout = reverseLayout,
                 thresholdPx = thresholdPx,
             )
         }.collect { atLatest ->
@@ -97,9 +165,9 @@ internal fun ChatJumpToLatestButton(
                 atBottom = true
             } else {
                 delay(120)
-                if (!isInvertedListAtLatest(
-                        firstVisibleIndex = listState.firstVisibleItemIndex,
-                        firstVisibleOffsetPx = listState.firstVisibleItemScrollOffset,
+                if (!isListAtLatest(
+                        listState = listState,
+                        reverseLayout = reverseLayout,
                         thresholdPx = thresholdPx,
                     )
                 ) atBottom = false
@@ -130,7 +198,13 @@ internal fun ChatJumpToLatestButton(
                 .border(width = 1.dp, color = BorderLight, shape = CircleShape)
                 .clickable(role = Role.Button) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    scope.launch { scrollToLatest(listState, animate = true) }
+                    scope.launch {
+                        if (reverseLayout) {
+                            scrollToLatest(listState, animate = true)
+                        } else {
+                            scrollToForwardLatest(listState, animate = true)
+                        }
+                    }
                 },
             contentAlignment = Alignment.Center,
         ) {

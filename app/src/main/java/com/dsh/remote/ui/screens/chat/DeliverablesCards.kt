@@ -386,7 +386,7 @@ private fun PresentedFilesList(
                                     else -> muted
                                 },
                                 fontSize = 11.5.sp,
-                                maxLines = 1,
+                                maxLines = if (running) 2 else 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -768,11 +768,8 @@ internal fun DeliverablePreviewSheet(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = buildString {
-                        append(downloadTask?.progressDetailText?.takeIf { it.isNotBlank() }
-                            ?: "${downloadTask?.percentText.orEmpty()} · ${downloadTask?.sizeText.orEmpty()}")
-                        append(" · ${file.fileName}")
-                    },
+                    text = downloadTask?.progressDetailText?.takeIf { it.isNotBlank() }
+                        ?: "${downloadTask?.percentText.orEmpty()} · ${downloadTask?.sizeText.orEmpty()}",
                     color = LinkBlue,
                     fontSize = 11.5.sp,
                 )

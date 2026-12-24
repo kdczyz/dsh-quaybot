@@ -204,3 +204,11 @@ node tools/gen-image-bot-catalog.mjs
 早期 WebView 方案中，部分机型的 System WebView 无法执行打包后的 canvas 渲染器脚本，
 `window.BotAvatarHost` 从未定义导致空白。现已彻底改为**原生 Compose 绘制**
 （见 `BotAvatarView.kt`），不加载任何 WebView 内容，形象必定显示，且相关死资产已从 APK 移除。
+
+## 启动动画（内置 bot 轮换）
+
+冷启动画面用同一套 bot 形象模块轮换全部内置 bot：每只停留 1 秒，毛绒材质 + 各自内置色板，
+动作状态、表情和轻微 3D 朝向每次启动随机；不开启粒子。深炭黑留白 + 底部衬线「QuayBot」字标，
+启动页时长跟随 App 启动时间，App 就绪立即自动退场，没有手动跳过。每次从桌面图标启动（冷/热启动）都播；
+深色模式背景跟随 App 画布底 `#000000`。
+详见 [LAUNCH-ANIMATION.md](LAUNCH-ANIMATION.md)，可交互预览见 `ui-preview/launch-splash.html`。

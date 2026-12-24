@@ -1898,16 +1898,10 @@ private fun LiquidAccountDock(
                                     )
                                     .padding(horizontal = 2.dp, vertical = 11.dp),
                             ) {
-                                SidebarSvgIcon(
-                                    resId = when {
-                                        account.kind == ConnectionKind.LOCAL -> R.drawable.ic_sb_laptop
-                                        account.subtitle.contains("quaybot.cc.cd", ignoreCase = true) ||
-                                            account.kind == ConnectionKind.GATEWAY -> R.drawable.ic_sb_cloud
-                                        else -> R.drawable.ic_sb_laptop
-                                    },
-                                    contentDescription = null,
-                                    tint = if (isCur) DeviceAccent else DeviceTextMuted,
-                                    modifier = Modifier.size(16.dp),
+                                AgentBrandMark(
+                                    brand = account.kind.toAgentBrand(),
+                                    light = DshTheme.isLight,
+                                    size = 16.dp,
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
@@ -2006,14 +2000,19 @@ private fun LiquidAccountDock(
                         modifier = Modifier.size(34.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AccountAvatar(
-                            avatarUrl = accountAvatarUrl,
-                            displayName = accountDisplayName,
-                            signedIn = accountSignedIn,
-                            size = 30.dp,
-                            fallbackBg = DeviceProfilePillBg,
-                            fallbackTint = DeviceAccent,
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(DeviceProfilePillBg),
+                        ) {
+                            AgentBrandMark(
+                                brand = (selected?.kind ?: ConnectionKind.GATEWAY).toAgentBrand(),
+                                light = DshTheme.isLight,
+                                size = 16.dp,
+                            )
+                        }
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -2117,6 +2116,14 @@ private fun LiquidAccountDock(
                         .then(if (accountPanelExpanded) Modifier.clearAndSetSemantics {} else Modifier)
                         .padding(horizontal = 10.dp),
                 ) {
+                    selected?.let { account ->
+                        AgentBrandMark(
+                            brand = account.kind.toAgentBrand(),
+                            light = DshTheme.isLight,
+                            size = 15.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Box(
                         modifier = Modifier
                             .size(7.dp)

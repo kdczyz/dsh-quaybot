@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.dsh.remote.gateway.LiveSession
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -69,6 +70,27 @@ class AddMenuGlassTest {
         composeRule.onNodeWithText("添加文件").assertIsDisplayed()
         composeRule.onNodeWithText("工作区权限").assertIsDisplayed()
         composeRule.onNodeWithText("切换模型").assertIsDisplayed()
+    }
+
+    @Test
+    fun tappingPlusAgainCollapsesMenu() {
+        composeComposer()
+        val plus = composeRule.onNodeWithContentDescription("添加与控制")
+        plus.performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("相册").assertIsDisplayed()
+
+        plus.performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("相册").assertDoesNotExist()
+    }
+
+    @Test
+    fun outsideDismissDoesNotReopenFromFollowUpPlusClick() {
+        // 非聚焦 Popup：点 + 先来「点外部」收起，同一次抬手再补一个 + 点击。
+        assertEquals(false, resolveAddMenuToggle(menuExpanded = true, menuMounted = true))
+        assertNull(resolveAddMenuToggle(menuExpanded = false, menuMounted = true))
+        assertEquals(true, resolveAddMenuToggle(menuExpanded = false, menuMounted = false))
     }
 
     @Test

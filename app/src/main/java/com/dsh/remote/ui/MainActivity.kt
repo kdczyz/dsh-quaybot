@@ -21,13 +21,17 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.zIndex
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.AlertDialog
@@ -50,6 +54,7 @@ import com.dsh.remote.ui.screens.chat.FullscreenOverlayController
 import com.dsh.remote.ui.screens.chat.HostScreenInAppFloatingContent
 import com.dsh.remote.ui.screens.chat.HostScreenPipContent
 import com.dsh.remote.ui.screens.chat.HostScreenPipController
+import com.dsh.remote.ui.screens.chat.LaunchSplash
 import com.dsh.remote.ui.screens.chat.LocalFullscreenOverlayController
 import com.dsh.remote.ui.screens.chat.ThinkingEffectPrefs
 import com.dsh.remote.ui.screens.feedback.ShakeFeedbackHost
@@ -72,6 +77,10 @@ private object NoRippleIndication : IndicationNodeFactory {
 class MainActivity : ComponentActivity() {
     private lateinit var vm: GatewayViewModel
     private var pipSupported = false
+    /** 每次从桌面图标启动都 +1，Compose 侧据此重新播放启动动画（热启动也播）。 */
+    private var splashRequest by mutableStateOf(0)
+    /** 重新播放时让 GatewayApp 重新上报一次「启动就绪」。 */
+    private var startupReadySignal by mutableStateOf(0)
 
     private val requestNotificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -100,6 +109,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 每次从桌面图标启动都播放品牌启动动画（冷启动 / 热启动 / 进程恢复都播）；
+        // 通知、深链、最近任务返回不播，直接进入目标页。
+        val launchedFromLauncher = com.dsh.remote.ui.screens.chat.isLauncherLaunchIntent(
+            intent?.action,
+            intent?.flags ?: 0,
+        )
+        val showLaunchSplash = launchedFromLauncher
+        if (showLaunchSplash) splashRequest = 1
         // 冒烟闪退诊断：未捕获异常完整堆栈落盘到 files/crash/，下次闪退可直接读取定位。
         CrashLogger.install(applicationContext)
         // 开发者包专用：把 logcat 实时回传开发机（仅 debuggable 构建生效，正式包为空操作）。
@@ -167,7 +184,21 @@ class MainActivity : ComponentActivity() {
             // 不会出现「背景已变深、文字还是浅色」的中间帧。
             val palette = DshTheme.palette
             // 系统栏图标（时间/电量/手势条）跟着界面深浅色走：深色界面用亮图标，浅色用暗图标。
-            LaunchedEffect(palette.isLight) { applySystemBarAppearance(palette.isLight) }
+            // 启动画面始终是深炭黑底，播放期间固定用亮图标；结束后再跟随 App 主题。
+            var launchSplashVisible by remember { mutableStateOf(showLaunchSplash) }
+            // App 首屏/登录/连接失败等可交互状态就绪后，启动画面立即自动退场。
+            var appStartupReady by remember { mutableStateOf(!showLaunchSplash) }
+            val request = splashRequest
+            LaunchedEffect(request) {
+                if (request > 0 && !launchSplashVisible) {
+                    appStartupReady = false
+                    startupReadySignal += 1
+                    launchSplashVisible = true
+                }
+            }
+            LaunchedEffect(palette.isLight, launchSplashVisible) {
+                applySystemBarAppearance(light = !launchSplashVisible && palette.isLight)
+            }
             val colorScheme = DshTheme.colorSchemeFor(palette)
             MaterialTheme(colorScheme = colorScheme) {
                 val fullscreenOverlayController = remember { FullscreenOverlayController() }
@@ -180,7 +211,11 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Surface(modifier = Modifier.fillMaxSize()) {
-                            GatewayApp(vm = vm)
+                            GatewayApp(
+                                vm = vm,
+                                startupSignal = startupReadySignal,
+                                onStartupReady = { appStartupReady = true },
+                            )
                         }
                         // 摇一摇反馈：前台任意页面摇动手机，从底部弹出问题反馈与建议抽屉。
                         ShakeFeedbackHost()
@@ -200,6 +235,13 @@ class MainActivity : ComponentActivity() {
                         }
                         if (botInPip) {
                             BotScreenPipContent()
+                        }
+                        if (launchSplashVisible) {
+                            LaunchSplash(
+                                appReady = appStartupReady,
+                                onFinished = { launchSplashVisible = false },
+                                modifier = Modifier.zIndex(100f),
+                            )
                         }
                     }
                     if (vm.localDshControlDialogVisible) {
@@ -268,6 +310,9 @@ class MainActivity : ComponentActivity() {
         if (::vm.isInitialized) {
             vm.handleNotificationIntent(intent)
         }
+        // 热启动：App 已在后台时从桌面图标再次进入，也要重播启动动画。
+        val fromLauncher = com.dsh.remote.ui.screens.chat.isLauncherLaunchIntent(intent.action, intent.flags)
+        if (fromLauncher) splashRequest += 1
     }
 
     /**

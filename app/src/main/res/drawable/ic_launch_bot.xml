@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 与 bot 形象模块默认 shape-sphere 同源的启动标记：橙色圆身 + 两只竖眼。 -->
+    <path
+        android:fillColor="#FF6A1A"
+        android:pathData="M54,22A32,32 0,1 1,54,86A32,32 0,1 1,54,22Z" />
+    <path
+        android:fillColor="#141622"
+        android:pathData="M46,47A3.2,6.2 0,1 1,46,59.4A3.2,6.2 0,1 1,46,47Z" />
+    <path
+        android:fillColor="#141622"
+        android:pathData="M62,47A3.2,6.2 0,1 1,62,59.4A3.2,6.2 0,1 1,62,47Z" />
+</vector>

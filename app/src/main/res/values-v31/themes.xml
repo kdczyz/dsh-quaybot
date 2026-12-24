@@ -1,0 +1,17 @@
+<resources>
+    <!--
+      Android 12+ 系统启动画面：底色跟随 @color/launch_bg（浅色 #191919 / 深色 #000000）+ 橙色 bot 图标。
+      系统启动画面退场后，Compose 的 LaunchSplash 在同一位置把 bot 形象浮起。
+    -->
+    <style name="Theme.QuayBot" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">@color/launch_bg</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowSplashScreenBackground">@color/launch_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launch_bot</item>
+        <item name="android:windowSplashScreenAnimationDuration">180</item>
+    </style>
+</resources>

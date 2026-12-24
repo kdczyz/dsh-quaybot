@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,7 +45,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -179,6 +177,7 @@ internal fun DshEmptyHero(
             MinimalHeroEmblem(
                 light = light,
                 busy = !sessionReady,
+                brand = AgentBrand.DSH,
             )
 
             Spacer(Modifier.height(16.dp))
@@ -249,6 +248,135 @@ internal fun DshEmptyHero(
 }
 
 /**
+ * Codex / Antigravity 新建会话页的统一 Hero：
+ * 与 DSH 空会话页共用同一套三层居中构图——官方品牌徽章、主副标题、一体式工作区/模式胶囊，
+ * 并复用同一份远程目录浏览与选择交互。
+ */
+@Composable
+internal fun AgentNewChatHero(
+    brand: AgentBrand,
+    light: Boolean,
+    subtitle: String,
+    workspaceLabel: String,
+    modeLabel: String,
+    busy: Boolean = false,
+    isError: Boolean = false,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    workspacePath: String = "",
+    recentWorkspaces: List<Pair<String, String>> = emptyList(),
+    onSelectWorkspace: ((String) -> Unit)? = null,
+    onSelectMode: (() -> Unit)? = null,
+    hostDirectoryListing: LiveSession.HostDirectoryListing? = null,
+    hostDirectoryLoading: Boolean = false,
+    hostDirectoryError: String? = null,
+    onBrowseHostDirectory: (String?) -> Unit = {},
+    onCreateHostDirectory: (parentPath: String, name: String) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier,
+) {
+    var showWorkspacePicker by remember { mutableStateOf(false) }
+
+    if (showWorkspacePicker && onSelectWorkspace != null) {
+        HostDirectoryBrowserDialog(
+            title = "选择工作区目录",
+            confirmLabel = "使用此目录",
+            initialPath = workspacePath.takeIf { it.isNotBlank() },
+            recentWorkspaces = recentWorkspaces,
+            listing = hostDirectoryListing,
+            loading = hostDirectoryLoading,
+            error = hostDirectoryError,
+            onBrowsePath = onBrowseHostDirectory,
+            onCreateDirectory = onCreateHostDirectory,
+            onConfirmPath = { selectedPath ->
+                showWorkspacePicker = false
+                onSelectWorkspace(selectedPath)
+            },
+            onDismiss = { showWorkspacePicker = false },
+        )
+    }
+
+    val titleColor = if (light) Color(0xFF181C24) else Color(0xFFF0F2F7)
+    val subColor = if (light) Color(0xFF838A96) else Color(0xFF8E96A8)
+    val showPill = !busy && !isError && (onSelectWorkspace != null || onSelectMode != null)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxSize()
+            .drawBehind { drawSubtleAmbientGlow(light = light, isError = isError) }
+            .padding(horizontal = 24.dp),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .padding(bottom = 18.dp),
+        ) {
+            MinimalHeroEmblem(
+                light = light,
+                busy = busy,
+                isError = isError,
+                brand = brand,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "探索未至之境",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.2.sp,
+                color = titleColor,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = subColor,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 280.dp),
+            )
+            if (actionLabel != null && onAction != null) {
+                Spacer(Modifier.height(20.dp))
+                Button(
+                    onClick = onAction,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LinkBlue,
+                        contentColor = Color.White,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(
+                        defaultElevation = 0.dp,
+                        pressedElevation = 0.dp,
+                    ),
+                    modifier = Modifier.height(40.dp),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                }
+            } else if (showPill) {
+                Spacer(Modifier.height(20.dp))
+                UnifiedContextPill(
+                    light = light,
+                    workspaceLabel = workspaceLabel.ifBlank { "选择工作区" },
+                    presetLabel = modeLabel,
+                    showWorkspace = onSelectWorkspace != null,
+                    showPreset = onSelectMode != null,
+                    onWorkspaceClick = { showWorkspacePicker = true },
+                    onPresetClick = { onSelectMode?.invoke() },
+                )
+            }
+        }
+    }
+}
+
+/**
  * 未连接主机 / 连接异常时的统一极简引导页：与 [DshEmptyHero] 保持同一套克制三层视觉。
  */
 @Composable
@@ -283,6 +411,7 @@ internal fun GatewayDisconnectedHero(
                 busy = busy,
                 isError = isError,
                 customIconRes = if (!busy && !isError && actionLabel != null) R.drawable.ic_sb_devices else null,
+                brand = AgentBrand.DSH,
             )
             Spacer(Modifier.height(16.dp))
             Text(
@@ -359,6 +488,7 @@ private fun MinimalHeroEmblem(
     busy: Boolean = false,
     isError: Boolean = false,
     @DrawableRes customIconRes: Int? = null,
+    brand: AgentBrand = AgentBrand.DSH,
 ) {
     val shape = RoundedCornerShape(14.dp)
     val bg = when {
@@ -416,42 +546,9 @@ private fun MinimalHeroEmblem(
                 )
             }
             else -> {
-                MinimalSparkMark(
-                    light = light,
-                    modifier = Modifier.size(22.dp),
-                )
+                AgentBrandMark(brand = brand, light = light, size = 24.dp)
             }
         }
-    }
-}
-
-/** 单一干净的四芒星渐变标志。 */
-@Composable
-private fun MinimalSparkMark(
-    light: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val brush = remember(light) {
-        if (light) {
-            Brush.linearGradient(listOf(Color(0xFF0A7CFF), Color(0xFF5B5CE6)))
-        } else {
-            Brush.linearGradient(listOf(Color(0xFF60A5FA), Color(0xFFA5B4FC)))
-        }
-    }
-    Canvas(modifier = modifier) {
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val rOuter = size.minDimension * 0.44f
-        val rInner = size.minDimension * 0.125f
-        val star = Path().apply {
-            moveTo(cx, cy - rOuter)
-            quadraticTo(cx + rInner, cy - rInner, cx + rOuter, cy)
-            quadraticTo(cx + rInner, cy + rInner, cx, cy + rOuter)
-            quadraticTo(cx - rInner, cy + rInner, cx - rOuter, cy)
-            quadraticTo(cx - rInner, cy - rInner, cx, cy - rOuter)
-            close()
-        }
-        drawPath(path = star, brush = brush)
     }
 }
 

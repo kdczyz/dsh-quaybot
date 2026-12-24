@@ -9,11 +9,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,10 +19,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,26 +34,31 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -99,15 +99,19 @@ internal fun DshProcessGroupRow(
     val autoExpandTool = DshChatModel.TranscriptViewMode.autoExpandsToolDetail(policy)
     // 设置档位始终生效：不展示档折为一行、展示部分最多最新 3 行、全部展示铺全部。
     // 默认展开态只在「全部展示」档为 true；不展示/展示部分保持折叠窗口，只有用户点击才铺开全部。
-    val summaryOnly = collapseToSummary && !expanded
-    val visibleMembers = group.members
-    val windowRows = if (expanded) {
+    val showAll = expanded || policy == DshChatModel.TranscriptViewMode.ALL
+    val summaryOnly = collapseToSummary && !showAll
+    // 自动注入的上下文（runtime-context / skill-catalog / time-context …）属于模型输入，
+    // 不是用户可见的 Agent 轨迹；即使旧数据里混进了 Context 成员，这里也不铺出来。
+    val visibleMembers = remember(group.members) {
+        group.members.filterNot { it is GroupMember.Context }
+    }
+    val windowRows = if (showAll) {
         visibleMembers
     } else {
         DshChatModel.TranscriptViewMode.liveWindow(visibleMembers, policy)
     }
-    val earlierRows = if (expanded) emptyList() else visibleMembers.dropLast(windowRows.size)
-    val showAll = expanded
+    val earlierRows = if (showAll) emptyList() else visibleMembers.dropLast(windowRows.size)
     // 摘要行上的计数只在收起态出现：展开后步骤行自己说明了有多少次调用。
     val summarySuffix = remember(group.members) { DshChatModel.toolCallSummarySuffix(group.members) }
 
@@ -129,6 +133,11 @@ internal fun DshProcessGroupRow(
         animationSpec = tween(220, easing = FastOutSlowInEasing),
         label = "processGroupChevron",
     )
+    val headerBadgeBg = when {
+        hasError -> TraceErrorRed.copy(alpha = 0.12f)
+        isRunning -> TraceRunningBlue.copy(alpha = 0.12f)
+        else -> Color.Transparent
+    }
 
     Column(Modifier.fillMaxWidth()) {
         // 折叠标签：无背板悬浮（仅文字 + 点阵思考动画），展开内容在下方 Column，保持不动。
@@ -136,20 +145,28 @@ internal fun DshProcessGroupRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable { onToggle() },
+                .clickable(enabled = policy != DshChatModel.TranscriptViewMode.ALL) { onToggle() },
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 2.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp),
             ) {
-                // 顶部状态栏保持克制：只保留语义图标，不再让大面积点阵抢占视觉。
-                Icon(
-                    imageVector = leadGlyph.imageVector,
-                    contentDescription = null,
-                    tint = headerIconTint,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(8.dp))
+                // 语义图标加一层很轻的圆角底，运行/报错时才显色，作为整条轨迹的视觉锚点。
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(headerBadgeBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = leadGlyph.imageVector,
+                        contentDescription = null,
+                        tint = headerIconTint,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                Spacer(Modifier.width(9.dp))
                 val headerText = buildString {
                     append(group.title)
                     when {
@@ -172,13 +189,13 @@ internal fun DshProcessGroupRow(
                 )
                 Spacer(Modifier.width(6.dp))
                 val stepText = when {
-                    hasError -> "报错 · ${group.members.size}步"
+                    hasError -> "报错 · ${visibleMembers.size}步"
                     else -> {
                         val hiddenSteps = if (showAll || summaryOnly) 0 else earlierRows.size
-                        if (hiddenSteps in 1 until group.members.size) {
-                            "${group.members.size}步 · 还有${hiddenSteps}步"
+                        if (hiddenSteps in 1 until visibleMembers.size) {
+                            "${visibleMembers.size}步 · 还有${hiddenSteps}步"
                         } else {
-                            "${group.members.size}步"
+                            "${visibleMembers.size}步"
                         }
                     }
                 }
@@ -208,7 +225,7 @@ internal fun DshProcessGroupRow(
                 Spacer(Modifier.width(4.dp))
                 Icon(
                     imageVector = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = if (showAll) "收起" else "展开",
                     tint = mutedText.copy(alpha = 0.9f),
                     modifier = Modifier
                         .size(16.dp)
@@ -217,46 +234,18 @@ internal fun DshProcessGroupRow(
             }
         }
 
-        // 长轨迹（成员 > 8）用纯淡入淡出，避免 expandVertically 逐帧测量上百个子节点导致掉帧；
-        // 短轨迹保留高度展开动画，观感不变。
-        val longGroup = group.members.size > 8
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 2.dp),
         ) {
-            // 更早的步骤：默认收起；展开时从底边向上铺开（expandFrom=Bottom），
-            // 顶边向上延伸、下方最新窗口位置不动 —— 视觉是「向上展开」，符合收起/展开方向直觉。
-            if (earlierRows.isNotEmpty()) {
-                AnimatedVisibility(
-                    visible = showAll,
-                    enter = if (longGroup) fadeIn(tween(140)) else
-                        expandVertically(expandFrom = Alignment.Bottom, animationSpec = tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-                    exit = if (longGroup) fadeOut(tween(120)) else
-                        shrinkVertically(shrinkTowards = Alignment.Bottom, animationSpec = tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130)),
-                ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        earlierRows.forEach { member ->
-                            ProcessMemberRow(
-                                member = member,
-                                // 不是整组最后一行，竖线继续向下接到最新窗口
-                                isLast = false,
-                                groupRunning = isRunning,
-                                autoExpandTool = autoExpandTool,
-                                expandedTools = expandedTools,
-                                light = light,
-                            )
-                        }
-                    }
-                }
-            }
-            // 最新窗口：折叠态 1 / 3 条，永远跟着实时轨迹往下滚。
-            // 收成一行摘要时窗口整体不铺（少 1~3 个步骤行节点的测量与排版，长轨迹尤其明显）。
-            if (windowRows.isNotEmpty() && !summaryOnly) {
+            // 折叠态按档位只铺窗口（隐藏 0 行 / 展示部分最新 3 行），展开或「全部展示」铺全部。
+            // 收成一行摘要时不铺任何步骤行。
+            if (!summaryOnly && windowRows.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = if (earlierRows.isEmpty()) 4.dp else 0.dp, bottom = 4.dp),
+                        .padding(top = 4.dp, bottom = 4.dp),
                 ) {
                     windowRows.forEachIndexed { idx, member ->
                         ProcessMemberRow(
@@ -277,7 +266,7 @@ internal fun DshProcessGroupRow(
 
 /**
  * 过程组内的一行轨迹：左侧图标 + 竖线，右侧按成员类型渲染思考 / 工具 / 上下文。
- * 抽出来供「折叠态已铺行」与「展开后缀行」共用，保证连线与状态色一致。
+ * 折叠窗口、展开全量和「全部展示」共用同一套节点与连线，保证状态色一致。
  */
 @Composable
 private fun ProcessMemberRow(
@@ -312,16 +301,21 @@ private fun ProcessMemberRow(
         }
     }
     // 视觉重心完全留给当前执行的最后一步：其它步骤纯静态低饱和灰，最后一步才用运行色。
+    // 仅在 isCurrentStep 为真时才挂载无限呼吸动画，避免长轨迹历史步骤堆积几十个常驻动画帧回调。
     val isCurrentStep = groupRunning && isLast && !isNodeError
-    val breath by rememberInfiniteTransition(label = "currentStepBreath").animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "currentStepBreathAlpha",
-    )
+    val breath = if (isCurrentStep) {
+        rememberInfiniteTransition(label = "currentStepBreath").animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.8f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "currentStepBreathAlpha",
+        ).value
+    } else {
+        0f
+    }
     val nodeIconTint = when {
         isNodeError -> TraceErrorRed
         isCurrentStep -> TraceRunningBlue
@@ -336,7 +330,7 @@ private fun ProcessMemberRow(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .width(18.dp)
+                .width(20.dp)
                 .drawBehind {
                     val cx = size.width / 2f
                     if (!isLast) {
@@ -352,25 +346,25 @@ private fun ProcessMemberRow(
                         drawCircle(
                             color = TraceRunningBlue.copy(alpha = 0.06f + breath * 0.13f),
                             radius = radius,
-                            center = Offset(cx, 12.dp.toPx()),
+                            center = Offset(cx, 13.dp.toPx()),
                         )
                     }
                 },
         ) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(5.dp))
             Icon(
                 imageVector = nodeGlyph.imageVector,
                 contentDescription = null,
                 tint = nodeIconTint,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(16.dp),
             )
-            if (!isLast) Spacer(Modifier.height(3.dp))
+            if (!isLast) Spacer(Modifier.height(4.dp))
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(7.dp))
         Box(
             modifier = Modifier
                 .weight(1f)
-                .padding(bottom = if (isLast) 2.dp else 5.dp),
+                .padding(bottom = if (isLast) 2.dp else 6.dp),
         ) {
             when (member) {
                 is GroupMember.Thinking -> DshThinkingRow(
@@ -392,10 +386,28 @@ private fun ProcessMemberRow(
 }
 
 /**
- * 文字渐变扫光（Text Shimmer）：把高光直接裁进文字字形，而不是在文字背后垫一个移动的灰块。
- *
- * 基础色深灰；运行中有一道浅灰/近白高光从左向右平滑扫过。动画值只在绘制阶段读取，
- * 文字排版一次、不逐帧重组。非运行态保持静态低饱和灰。
+ * 流光渐变：中心亮、两翼快速衰减到透明，只作用于文字像素本身（BlendMode.SrcAtop），
+ * 不会把整行背景染亮，也不会在文字外留下色块。
+ */
+private fun shimmerBrush(center: Float, halfBand: Float, highlight: Color): Brush =
+    Brush.linearGradient(
+        colorStops = arrayOf(
+            0f to Color.Transparent,
+            0.2f to highlight.copy(alpha = 0.08f),
+            0.4f to highlight.copy(alpha = 0.38f),
+            0.5f to highlight.copy(alpha = 0.96f),
+            0.6f to highlight.copy(alpha = 0.38f),
+            0.8f to highlight.copy(alpha = 0.08f),
+            1f to Color.Transparent,
+        ),
+        start = Offset(center - halfBand, 0f),
+        end = Offset(center + halfBand, 0f),
+    )
+
+/**
+ * 文字流光（Text Shimmer）：使用正常 Text 排版（自然处理宽度、省略号与换行，不会越界绘制），
+ * 再用 SrcAtop 把「中心亮、两边弱」的流光带叠到文字字形上。动画相位只在绘制阶段读取，
+ * 逐帧不重组；静态时保持低饱和灰。
  */
 @Composable
 internal fun ShimmerSweepText(
@@ -410,9 +422,10 @@ internal fun ShimmerSweepText(
     maxLines: Int = 1,
     modifier: Modifier = Modifier,
 ) {
-    val textMeasurer = rememberTextMeasurer()
     val style = remember(
         baseColor,
+        highlightColor,
+        active,
         fontSize,
         lineHeight,
         fontWeight,
@@ -424,67 +437,70 @@ internal fun ShimmerSweepText(
             lineHeight = lineHeight,
             fontWeight = fontWeight,
             fontFamily = fontFamily,
+            // 很淡的一圈字形辉光，和移动高光叠加成「字体发光」，不铺整行背板。
+            shadow = if (active) {
+                Shadow(
+                    color = highlightColor.copy(alpha = 0.26f),
+                    offset = Offset.Zero,
+                    blurRadius = 6f,
+                )
+            } else {
+                null
+            },
         )
     }
-    val layout = remember(text, textMeasurer, style, maxLines) {
-        textMeasurer.measure(
+    if (!active) {
+        // 非运行态直接渲染纯静态 Text：不挂载 rememberInfiniteTransition，不分配离屏图层。
+        Text(
             text = text,
             style = style,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
+            modifier = modifier,
         )
+        return
     }
-    val sweep by rememberInfiniteTransition(label = "textShimmer").animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
+    val transition = rememberInfiniteTransition(label = "textShimmer")
+    val phase = transition.animateFloat(
+        initialValue = -0.25f,
+        targetValue = 1.25f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 2100, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "textShimmerPhase",
     )
-    Canvas(
+    Text(
+        text = text,
+        style = style,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
         modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = lineHeight, max = lineHeight * maxLines.coerceAtLeast(1)),
-    ) {
-        // 文字作为裁剪路径：只有字形本身被高光扫过，背景保持完全透明。
-        val mask = Path()
-        for (line in 0 until layout.lineCount) {
-            val start = layout.getLineStart(line)
-            val end = layout.getLineEnd(line, visibleEnd = true)
-            if (end > start) {
-                mask.addPath(layout.getPathForRange(start, end), Offset.Zero)
+            // SrcAtop 必须限制在独立图层内，否则会把文字背后的页面底色也当成目标像素染亮。
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
             }
-        }
-        drawText(textLayoutResult = layout, topLeft = Offset.Zero)
-        if (active) {
-            val center = sweep * size.width
-            val band = size.width * 0.24f
-            val brush = Brush.linearGradient(
-                colorStops = arrayOf(
-                    0f to Color.Transparent,
-                    0.42f to highlightColor.copy(alpha = 0.26f),
-                    0.5f to highlightColor.copy(alpha = 0.72f),
-                    0.58f to highlightColor.copy(alpha = 0.26f),
-                    1f to Color.Transparent,
-                ),
-                start = Offset(center - band, 0f),
-                end = Offset(center + band, 0f),
-            )
-            clipPath(mask) {
-                drawRect(brush = brush, size = size)
-            }
-        }
-    }
+            .drawWithContent {
+                drawContent()
+                val width = size.width
+                if (width > 0f) {
+                    val halfBand = maxOf(width * 0.24f, 30.dp.toPx())
+                    val center = phase.value * (width + halfBand * 2f) - halfBand
+                    drawRect(
+                        brush = shimmerBrush(center, halfBand, highlightColor),
+                        size = size,
+                        blendMode = BlendMode.SrcAtop,
+                    )
+                }
+            },
+    )
 }
 
 /**
  * 思考行：
- * - 流式/运行中：固定三行高的滚动窗口，最新思考内容匀速向上滚动，窗口只露最新三行；
- * - 结束后不折叠，三行滚动窗口与思考正文持续可见；点一下仍可展开完整 Markdown 全文。
- *
- * 滚动位移在绘制阶段用 Canvas 完成，静态 TextLayout 只测一次，逐帧不重组 Text。
+ * - 折叠态固定一行，正文压平后向左匀速滚动，完整显示全部思考内容；
+ * - 点一下展开完整 Markdown 全文，再点收起；
+ * - 流式/运行中文字叠一层只在字形上流动的「中心亮、两边弱」流光。
  */
 @Composable
 internal fun DshThinkingRow(
@@ -501,7 +517,7 @@ internal fun DshThinkingRow(
     } else {
         if (light) Color(0xFF9CA3AF) else Color(0xFF6B7280)
     }
-    val shimmerHighlight = if (light) Color(0xFFFFFFFF) else Color(0xFFFFFFFF)
+    val shimmerHighlight = Color.White
     val chevronRot by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(200),
@@ -512,6 +528,9 @@ internal fun DshThinkingRow(
     val bodyText = remember(member.cleanText) {
         member.cleanText.trimEnd()
     }
+    val marqueeText = remember(bodyText) {
+        flattenReasoningForMarquee(bodyText)
+    }
 
     Column(
         modifier = Modifier
@@ -520,19 +539,16 @@ internal fun DshThinkingRow(
             .padding(vertical = 3.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            val headerText = buildString {
-                append("思考推理")
-                if (!isRunning && member.summary.isNotBlank()) append("  ").append(member.summary)
-            }
             val termSp = DshTheme.terminalFontSizeSp
             val subTermSp = (termSp - 0.5f).coerceIn(10f, 20f)
             ShimmerSweepText(
-                text = headerText,
+                text = "思考推理",
                 active = isRunning,
                 baseColor = muted,
                 highlightColor = shimmerHighlight,
                 fontSize = subTermSp.sp,
                 lineHeight = (subTermSp * 1.44f).sp,
+                fontWeight = if (isRunning) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
@@ -549,15 +565,14 @@ internal fun DshThinkingRow(
             }
         }
         if (bodyText.isNotBlank() && !expanded) {
-            // 左边缘与标题文字对齐，右侧留出安全内边距，避免溢到屏幕边缘被硬切。
             ThinkingScrollWindow(
-                text = bodyText,
+                text = marqueeText,
                 color = muted,
                 fontSize = thinkSp.sp,
                 lineHeight = lineHeight,
-                running = isRunning,
+                active = isRunning,
                 highlightColor = shimmerHighlight,
-                modifier = Modifier.padding(top = 4.dp, start = 0.dp, end = 2.dp),
+                modifier = Modifier.padding(top = 3.dp, end = 2.dp),
             )
         }
         AnimatedVisibility(visible = expanded && member.cleanText.isNotBlank()) {
@@ -568,9 +583,34 @@ internal fun DshThinkingRow(
     }
 }
 
+private val MARQUEE_FENCE = Regex("```[A-Za-z0-9_+\\-]*")
+private val MARQUEE_EMPHASIS = Regex("\\*\\*|__|`")
+private val MARQUEE_SPACES = Regex("\\s+")
+internal const val MAX_THINKING_MARQUEE_CHARS = 320
+
+/** 单行跑马灯正文：保留全部可读文本，把换行/缩进/代码围栏收成干净的一行。 */
+internal fun flattenReasoningForMarquee(raw: String): String =
+    raw.replace(MARQUEE_FENCE, " ")
+        .replace(MARQUEE_EMPHASIS, "")
+        .replace(MARQUEE_SPACES, " ")
+        .trim()
+
 /**
- * 三行思考窗口：高度锁死三行，内容向上匀速滚动；停止/结束后仍固定显示最新三行。
- * 文本在 Canvas 中静态排版，滚动位移在绘制阶段完成，不逐帧重组或重新测量。
+ * 限制跑马灯单行排版长度：避免长思考（上万字）在 `unbounded = true` 的单行 Text 中
+ * 生成超大字形纹理阻塞主线程；保留尾部最新内容供实时跟踪，点击行即可展开完整正文。
+ */
+internal fun capMarqueeReasoningText(
+    flat: String,
+    maxChars: Int = MAX_THINKING_MARQUEE_CHARS,
+): String {
+    if (maxChars <= 1 || flat.length <= maxChars) return flat
+    return "…" + flat.takeLast(maxChars - 1).trimStart()
+}
+
+/**
+ * 单行思考滚动窗：
+ * - 非运行态（历史步骤）：直接静态单行省略，不启动 `withFrameNanos` 循环、不建无限动画、不做无界横排；
+ * - 运行态：截取最新窗口内文本在绘制阶段推进 translationX，兼顾实时流动与长会话零掉帧。
  */
 @Composable
 private fun ThinkingScrollWindow(
@@ -578,93 +618,135 @@ private fun ThinkingScrollWindow(
     color: Color,
     fontSize: TextUnit,
     lineHeight: Dp,
-    running: Boolean,
+    active: Boolean,
     highlightColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val textMeasurer = rememberTextMeasurer()
-    val style = remember(color, fontSize, lineHeight) {
+    val style = remember(color, fontSize, lineHeight, active, highlightColor) {
         TextStyle(
             color = color,
             fontSize = fontSize,
             lineHeight = lineHeight.value.sp,
+            platformStyle = PlatformTextStyle(includeFontPadding = false),
+            shadow = if (active) {
+                Shadow(
+                    color = highlightColor.copy(alpha = 0.24f),
+                    offset = Offset.Zero,
+                    blurRadius = 6f,
+                )
+            } else {
+                null
+            },
         )
     }
-    val layout = remember(text, textMeasurer, style) {
-        textMeasurer.measure(
-            text = text,
-            style = style,
-            maxLines = Int.MAX_VALUE,
-            overflow = TextOverflow.Clip,
-        )
-    }
-    val windowHeight = lineHeight * 3
-    // layout.size 来自 TextMeasurer（px），换算成 dp 才能与窗口高度比较。
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val windowHeightPx = with(density) { windowHeight.toPx() }
-    val maxScroll = (layout.size.height - windowHeightPx).coerceAtLeast(0f)
-    var scrollPx by remember(text) { mutableFloatStateOf(0f) }
-    LaunchedEffect(text, running, maxScroll) {
-        // 三行窗口始终跟随最新内容：运行中/结束后都把最新三行滚入窗口，
-        // 短文本（不足三行）则保持贴顶、不滚动。
-        if (maxScroll > 0f && scrollPx < maxScroll) {
-            val from = scrollPx.coerceIn(0f, maxScroll)
-            val to = maxScroll
-            val duration = ((kotlin.math.abs(to - from) / 48f).toLong()).coerceIn(160L, 480L)
-            val start = withFrameNanos { it }
-            while (true) {
-                val now = withFrameNanos { it }
-                val t = ((now - start) / 1_000_000f / duration.toFloat()).coerceIn(0f, 1f)
-                scrollPx = from + (to - from) * t
-                if (t >= 1f) break
-            }
+    val boundedText = remember(text) { capMarqueeReasoningText(text) }
+    if (!active) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(lineHeight + 2.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                text = boundedText,
+                style = style,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
+        return
     }
-    val sweep by rememberInfiniteTransition(label = "thinkSweep").animateFloat(
-        initialValue = -0.2f,
-        targetValue = 1.2f,
+    val density = LocalDensity.current
+    val textWidthState = remember { mutableFloatStateOf(0f) }
+    val viewportWidthState = remember { mutableFloatStateOf(0f) }
+    val scrollX = remember { mutableFloatStateOf(0f) }
+    val shimmerTransition = rememberInfiniteTransition(label = "thinkMarqueeShimmer")
+    val shimmerPhase = shimmerTransition.animateFloat(
+        initialValue = -0.25f,
+        targetValue = 1.25f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 2200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "thinkSweepPhase",
+        label = "thinkMarqueeShimmerPhase",
     )
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(windowHeight),
-    ) {
-        val maxOffset = (layout.size.height - size.height).coerceAtLeast(0f)
-        val offset = scrollPx.coerceIn(0f, maxOffset)
-        drawText(
-            textLayoutResult = layout,
-            topLeft = Offset(0f, -offset),
-        )
-        if (running) {
-            val center = sweep * size.width
-            val band = size.width * 0.22f
-            val brush = Brush.linearGradient(
-                colorStops = arrayOf(
-                    0f to Color.Transparent,
-                    0.5f to highlightColor.copy(alpha = 0.40f),
-                    1f to Color.Transparent,
-                ),
-                start = Offset(center - band, 0f),
-                end = Offset(center + band, 0f),
-            )
-            // 只给最新三行滚动窗口内的文字字形扫光。
-            val mask = Path()
-            for (line in 0 until layout.lineCount) {
-                val lineStart = layout.getLineStart(line)
-                val lineEnd = layout.getLineEnd(line, visibleEnd = true)
-                if (lineEnd > lineStart) {
-                    mask.addPath(layout.getPathForRange(lineStart, lineEnd), Offset(0f, -offset))
+    LaunchedEffect(active, boundedText.isNotEmpty()) {
+        if (!active || boundedText.isEmpty()) return@LaunchedEffect
+        val speedPxPerSec = with(density) { 44.dp.toPx() }
+        var offset = 0f
+        var lastFrame = 0L
+        var holdStart = 0L
+        var holdingAtEnd = false
+        while (true) {
+            val frame = withFrameNanos { it }
+            val dt = if (lastFrame == 0L) {
+                0f
+            } else {
+                ((frame - lastFrame) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            }
+            lastFrame = frame
+            val limit = (textWidthState.floatValue - viewportWidthState.floatValue).coerceAtLeast(0f)
+            if (limit <= 1f) {
+                if (scrollX.floatValue != 0f) scrollX.floatValue = 0f
+                offset = 0f
+                holdingAtEnd = false
+                continue
+            }
+            if (holdingAtEnd) {
+                if (frame - holdStart >= 750_000_000L) {
+                    holdingAtEnd = false
+                    offset = 0f
+                    scrollX.floatValue = 0f
+                }
+            } else {
+                offset = (offset + speedPxPerSec * dt).coerceAtMost(limit)
+                if (offset != scrollX.floatValue) scrollX.floatValue = offset
+                if (offset >= limit - 0.5f) {
+                    holdingAtEnd = true
+                    holdStart = frame
                 }
             }
-            clipPath(mask) {
-                drawRect(brush = brush, topLeft = Offset(0f, -offset), size = Size(size.width, size.height))
-            }
         }
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(lineHeight + 2.dp)
+            .clipToBounds()
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+            .onSizeChanged { viewportWidthState.floatValue = it.width.toFloat() }
+            .drawWithContent {
+                drawContent()
+                val width = size.width
+                if (width > 0f) {
+                    val halfBand = maxOf(width * 0.26f, 30.dp.toPx())
+                    val center = shimmerPhase.value * (width + halfBand * 2f) - halfBand
+                    drawRect(
+                        brush = shimmerBrush(center, halfBand, highlightColor),
+                        size = size,
+                        blendMode = BlendMode.SrcAtop,
+                    )
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = boundedText,
+            style = style,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Visible,
+            onTextLayout = { result ->
+                val measured = result.size.width.toFloat()
+                if (textWidthState.floatValue != measured) textWidthState.floatValue = measured
+            },
+            modifier = Modifier
+                .wrapContentWidth(Alignment.Start, unbounded = true)
+                .graphicsLayer { translationX = -scrollX.floatValue },
+        )
     }
 }
 

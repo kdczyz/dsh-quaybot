@@ -3,6 +3,7 @@ package com.dsh.remote.island
 import android.content.Context
 import com.dsh.remote.gateway.DshCards
 import com.dsh.remote.gateway.LiveSession
+import com.dsh.remote.gateway.RemoteAgentLiveSnapshot
 import com.dsh.remote.island.DailyUsageTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +21,8 @@ import kotlinx.coroutines.launch
 class IslandSource(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val live: LiveSession,
+    private val live: LiveSession? = null,
+    private val remoteSnapshotProvider: (() -> RemoteAgentLiveSnapshot?)? = null,
 ) {
     @Volatile var appForeground: Boolean = true
     @Volatile var activeSid: String = ""
@@ -37,27 +39,70 @@ class IslandSource(
     fun startTracking() {
         scope.launch(Dispatchers.IO) {
             DailyUsageTracker.onAppStart(context, System.currentTimeMillis())
-            combine(live.sessionsFlow, live.usageFlow) { sessions, usage ->
+            val curLive = live ?: return@launch
+            combine(curLive.sessionsFlow, curLive.usageFlow) { sessions, usage ->
                 sessions to usage
             }.distinctUntilChanged().collect { (sessions, usage) ->
                 val now = System.currentTimeMillis()
                 sessions.forEach { s -> DailyUsageTracker.onRunningChanged(context, s.sessionId, s.running, now) }
                 usage?.let {
-                    if (it.totalTokens > 0 && live.sessionId.isNotBlank()) {
-                        DailyUsageTracker.onTokensUpdated(context, live.sessionId, it.totalTokens, now)
+                    if (it.totalTokens > 0 && curLive.sessionId.isNotBlank()) {
+                        DailyUsageTracker.onTokensUpdated(context, curLive.sessionId, it.totalTokens, now)
                     }
                 }
             }
         }
     }
 
-    /** 根据当前 flow 快照组装 IslandInput（供 Publisher 在 trigger 时调用）。 */
+    /** 根据当前 flow 快照组装 IslandInput（同时支持 DSH LiveSession 与 Codex / Antigravity 桌面远程快照）。 */
     fun buildInput(now: Long = System.currentTimeMillis()): IslandInput {
-        val sessions = live.sessionsFlow.value
-        val approvals = live.approvalsFlow.value
-        val cards = live.cardsFlow.value.filter { !it.settled }
-        val activity = live.activityFlow.value
-        val runningSince = live.runningSinceSnapshot()
+        val remote = remoteSnapshotProvider?.invoke()
+        if (remote != null) {
+            val daily = DailyUsageTracker.snapshot(context, now)
+            return IslandInput(
+                approvals = remote.approvals,
+                questions = remote.questions,
+                runningSessions = remote.runningSessions,
+                activity = remote.activity,
+                daily = daily,
+                dailyDateLabel = DailyUsageTracker.dateLabel(now),
+                deviceName = remote.hostName.ifBlank { deviceName },
+                deviceOnline = remote.connected,
+                plan = remote.planSteps,
+                activeSid = remote.activeSessionId.ifBlank { activeSid },
+                appForeground = appForeground,
+                dismissedAt = dismissedAt,
+                prefs = loadPrefs(),
+                oppoSdkAvailable = OppoFluidCloudAdapter.isAvailable(context),
+                promotedOngoing = Android16LiveAdapter.isPromotable(context),
+                usePanelApi = OppoFluidCloudAdapter.canUsePanelApi(context),
+                now = now,
+            )
+        }
+        val curLive = live ?: return IslandInput(
+            approvals = emptyList(),
+            questions = emptyList(),
+            runningSessions = emptyList(),
+            activity = null,
+            daily = DailyUsageTracker.snapshot(context, now),
+            dailyDateLabel = DailyUsageTracker.dateLabel(now),
+            deviceName = deviceName,
+            deviceOnline = deviceOnline,
+            plan = emptyList(),
+            activeSid = activeSid,
+            appForeground = appForeground,
+            dismissedAt = dismissedAt,
+            prefs = loadPrefs(),
+            oppoSdkAvailable = OppoFluidCloudAdapter.isAvailable(context),
+            promotedOngoing = Android16LiveAdapter.isPromotable(context),
+            usePanelApi = OppoFluidCloudAdapter.canUsePanelApi(context),
+            now = now,
+        )
+        val sessions = curLive.sessionsFlow.value
+        val approvals = curLive.approvalsFlow.value
+        val cards = curLive.cardsFlow.value.filter { !it.settled }
+        val activity = curLive.activityFlow.value
+        val runningSince = curLive.runningSinceSnapshot()
 
         val runningSeeds = sessions.filter { it.running }.map { s ->
             RunningSeed(
@@ -67,14 +112,14 @@ class IslandSource(
             )
         }.toMutableList()
         // 当前会话在跑但列表尚未刷新时，兜底补一条
-        if (live.runningFlow.value && live.sessionId.isNotBlank() &&
-            runningSeeds.none { it.sid == live.sessionId }
+        if (curLive.runningFlow.value && curLive.sessionId.isNotBlank() &&
+            runningSeeds.none { it.sid == curLive.sessionId }
         ) {
             runningSeeds.add(
                 RunningSeed(
-                    sid = live.sessionId,
-                    title = sessions.firstOrNull { it.sessionId == live.sessionId }?.title ?: "当前会话",
-                    sinceMs = live.turnStartTimeFlow.value ?: runningSince[live.sessionId] ?: now,
+                    sid = curLive.sessionId,
+                    title = sessions.firstOrNull { it.sessionId == curLive.sessionId }?.title ?: "当前会话",
+                    sinceMs = curLive.turnStartTimeFlow.value ?: runningSince[curLive.sessionId] ?: now,
                 )
             )
         }
@@ -83,7 +128,7 @@ class IslandSource(
 
         val approvalSeeds = approvals.map { pa ->
             ApprovalSeed(
-                sid = pa.agentId.ifBlank { live.sessionId },
+                sid = pa.agentId.ifBlank { curLive.sessionId },
                 eventId = pa.eventId,
                 callId = pa.callId,
                 toolName = pa.toolName,
@@ -101,7 +146,7 @@ class IslandSource(
             }
             val q = c.questions.firstOrNull()
             QuestionSeed(
-                sid = live.sessionId,
+                sid = curLive.sessionId,
                 callId = c.callId,
                 kind = kind,
                 title = c.title.ifBlank { kind.name },
@@ -116,7 +161,7 @@ class IslandSource(
         val daily = DailyUsageTracker.snapshot(context, now)
 
         // 当前会话的任务计划（todos 投影）：转成带序号的步骤
-        val plan = live.todosFlow.value.mapIndexed { idx, todo ->
+        val plan = curLive.todosFlow.value.mapIndexed { idx, todo ->
             PlanStep(content = todo.content, status = todo.status, index = idx + 1)
         }
 

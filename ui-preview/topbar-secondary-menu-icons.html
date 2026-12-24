@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quay 顶栏二级菜单 · Lucide 20px 线性图标</title>
+<style>
+  :root { color-scheme: light; --ink:#16181d; --muted:#6f7480; --red:#ef4444; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#f5f6f8; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Noto Sans SC",sans-serif; color:var(--ink); }
+  .canvas { width:390px; padding:36px 28px; }
+  .caption { margin:0 0 12px; color:var(--muted); font-size:12px; letter-spacing:.02em; }
+  .menu { width:254px; margin-left:auto; padding:8px; border-radius:16px; background:#fff; box-shadow:0 10px 30px rgba(26,31,45,.14),0 2px 8px rgba(26,31,45,.06); }
+  .row { display:flex; align-items:center; gap:14px; height:54px; padding:0 12px; border-radius:12px; font-size:15px; line-height:1; }
+  .row + .row { margin-top:2px; }
+  .row svg { width:20px; height:20px; flex:0 0 20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
+  .row.danger { color:var(--red); }
+  .tag { margin-left:auto; color:#8b909c; font-size:11px; font-weight:400; }
+</style>
+</head>
+<body>
+<main class="canvas">
+  <p class="caption">20px · Lucide · strokeWidth 1.75 · round cap / join · 无实心填充</p>
+  <div class="menu" role="menu" aria-label="会话操作">
+    <div class="row" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>
+      <span>文件</span>
+    </div>
+    <div class="row" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+      <span>显示屏幕</span>
+    </div>
+    <div class="row" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1v3.76Z"/></svg>
+      <span>置顶</span>
+    </div>
+    <div class="row" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>
+      <span>重命名</span>
+    </div>
+    <div class="row" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+      <span>复制对话串 ID</span>
+    </div>
+    <div class="row danger" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M4 9v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>
+      <span>归档</span>
+    </div>
+  </div>
+</main>
+</body>
+</html>

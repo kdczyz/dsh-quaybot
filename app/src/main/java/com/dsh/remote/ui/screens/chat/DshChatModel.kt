@@ -35,7 +35,7 @@ object DshChatModel {
      * - [ALL] 全部展示：全部轨迹内容不折叠，一笔铺开。
      *
      * 折叠窗口取尾部（最新那几步），实时跑起来时窗口跟着往下滚。
-     * 思考行自身固定三行窗口匀速向上滚动最新内容，结束后不折叠，点开查看全文（见 [DshThinkingRow]）。
+     * 思考行自身固定单行、向左匀速滚动显示全部内容，结束后不折叠，点开查看全文（见 [DshThinkingRow]）。
      *
      * 历史值兼容：旧 `compact` / `detailed` / `verbose` 等归一到展示部分，
      * 旧 `hidden` 归一到不展示（同样保留点开查看全部），未知值按默认档展示部分。
@@ -80,7 +80,7 @@ object DshChatModel {
             return if (items.size <= limit) items else items.takeLast(limit)
         }
 
-        /** 思考行在所有档位都保留（三行窗口匀速滚动，结束后不折叠，点开看全文）。 */
+        /** 思考行在所有档位都保留（单行横向匀速滚动显示全部内容，结束后不折叠，点开看全文）。 */
         fun showsThinkingRows(view: String): Boolean = true
 
         /** 工具详情不自动铺开，单条点开查看。 */
@@ -141,8 +141,8 @@ object DshChatModel {
         /** 设置页脚注：把三档的实际渲染规则写清楚。 */
         fun hint(view: String): String = when (normalize(view)) {
             HIDDEN -> "轨迹全部折叠为一行摘要；点标题展开查看全部轨迹。"
-            PARTIAL -> "折叠时展示最新 3 行轨迹；点标题展开查看全部轨迹。"
-            else -> "全部轨迹内容不折叠，完整铺开。"
+            PARTIAL -> "折叠时展示最新 3 行轨迹；思考单行向左滚动显示全部内容；点标题展开查看全部轨迹。"
+            else -> "全部轨迹内容不折叠，运行中与结束后都完整铺开。"
         }
     }
 
@@ -409,8 +409,9 @@ object DshChatModel {
                     pending += GroupMember.Tool(item)
                 }
                 Kind.Context -> {
-                    if (pending.isEmpty()) pendingTurn = item.turn
-                    pending += GroupMember.Context(item)
+                    // 自动注入的上下文（runtime-context / skill-catalog / time-context …）
+                    // 属于模型输入而非用户可见轨迹：每次发送都会出现，统一不进入过程组。
+                    // 原始事件仍保留在 transcript / 事件账本中，只是不在聊天轨迹里重复铺行。
                 }
             }
         }

@@ -4,11 +4,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import com.dsh.remote.gateway.LiveSession
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -142,5 +145,70 @@ class SendMenuGlassTest {
         composeRule.onNodeWithText("排队").performClick()
         composeRule.waitForIdle()
         composeRule.onNode(hasSetTextAction()).assertIsNotFocused()
+    }
+
+    @Test
+    fun runningDraftKeepsDirectStopButtonClickable() {
+        var cancelled = 0
+        composeRunningComposer(onCancel = { cancelled++ })
+        // 运行中即使输入框有草稿，直达停止按钮仍应常驻可见可点击，不必先点开四选菜单
+        composeRule.onNodeWithContentDescription("停止").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, cancelled)
+    }
+
+    @Test
+    fun singleQueuedItemOffersDirectSteerInCollapsedAndExpandedDock() {
+        var steeredId = ""
+        composeRule.setContent {
+            ReplicaInputBar(
+                input = "",
+                onInputChange = {},
+                onSend = {},
+                isRunning = true,
+                queuedItems = listOf(
+                    LiveSession.QueuedMessageItem(
+                        id = "q-item-1",
+                        text = "请先检查日志",
+                        placement = "queued",
+                        editable = true,
+                    ),
+                ),
+                onSteerQueuedItem = { steeredId = it },
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 只有 1 条排队消息时，折叠态胶囊右侧即可一键插话
+        composeRule.onNodeWithText("插话").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals("q-item-1", steeredId)
+
+        // 展开队列面板后，行内同样提供单条插话按钮
+        steeredId = ""
+        composeRule.onNodeWithText("请先检查日志").performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText("插话")[0].performClick()
+        composeRule.waitForIdle()
+        assertEquals("q-item-1", steeredId)
+    }
+
+    @Test
+    fun secondarySlotAndSendMenuToggleHelpersMatchContract() {
+        assertEquals(
+            ComposerSecondarySlot.STOP,
+            resolveComposerSecondarySlot(isRunning = true, expanded = true, runningWithDraft = true),
+        )
+        assertEquals(
+            ComposerSecondarySlot.MIC,
+            resolveComposerSecondarySlot(isRunning = false, expanded = false, runningWithDraft = false),
+        )
+        assertEquals(
+            ComposerSecondarySlot.NONE,
+            resolveComposerSecondarySlot(isRunning = true, expanded = false, runningWithDraft = false),
+        )
+        assertEquals(false, resolveSendMenuToggle(menuExpanded = true, menuMounted = true))
+        assertNull(resolveSendMenuToggle(menuExpanded = false, menuMounted = true))
+        assertEquals(true, resolveSendMenuToggle(menuExpanded = false, menuMounted = false))
     }
 }

@@ -450,12 +450,15 @@ private fun RemoteMessageListContent(
     // durableVersion 是 StateFlow：必须 collectAsState 取「值」作为 effect key。
     // 直接把 StateFlow 对象当 key 引用恒定，effect 永不随 turn/end 重启 → token 明细只算一次、之后不刷新。
     val durableVersion by live.transcript.durableVersion.collectAsState()
-    LaunchedEffect(live, activeSessionId, durableVersion) {
-        // durableVersion 是原始事件的版本号：turn/end 落定后才有稳定 usage，用 Default 线程算，不卡 UI。
+    LaunchedEffect(live, activeSessionId, durableVersion, running) {
+        // 运行中工具事件高频递增 durableVersion，做 350ms 防抖避免每次 tool/call/result 都锁表拷贝全量日志；
+        // 停止/刚打开会话时立即计算，确保 turn/end 后 token 用量零延迟落定。
+        if (running) kotlinx.coroutines.delay(350)
         val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             computeTurnUsage(live.rawEventsSnapshot())
         }
-        turnUsageByNumber = snapshot
+        // 计算期间可能已切到别的会话：旧会话事件的用量绝不能写进新会话的 token 按钮。
+        if (activeSessionId == live.sessionIdFlow.value) turnUsageByNumber = snapshot
     }
     var previewPresented by remember(live, activeSessionId) { mutableStateOf<DshDeliverables.PresentedFile?>(null) }
     var previewDiffTarget by remember(live, activeSessionId) { mutableStateOf<Triple<Int, Int, DshDeliverables.ChangedFile>?>(null) }
@@ -620,10 +623,12 @@ private fun RemoteMessageListContent(
     // 当成回答之外的第二个顶层子组件，它会被顶到回答上方。
     //
     // 引用图按「条目恒等」记忆：同一 ChatItem 实例只跑一次三条正则，避免每帧全量重扫掉帧。
-    val referencedImageMemo = remember(live, activeSessionId) { ReferencedImageMemo() }
+    // memo 以会话 ID 隔离：即使极端时序下 items 列表短暂复用同一批 ChatItem，
+    // 缓存键也带会话前缀，绝不会把 A 会话解析出的引用图返回给 B 会话。
+    val referencedImageMemo = remember(live, activeSessionId) { ReferencedImageMemo(activeSessionId) }
     // 哪些轮次「看起来」有引用图：只看 Assistant 条目的位图引用标记与两三个子串，
     // 不做正则（真正的提取在上面的 memo 里按需做）。
-    val referenceImageTurns = remember(windowedItems) {
+    val referenceImageTurns = remember(activeSessionId, windowedItems) {
         val out = HashSet<Int>()
         for (item in windowedItems) {
             if (item.kind != ChatTranscript.Kind.Assistant || item.turn < 1) continue
@@ -1004,13 +1009,14 @@ private fun RemoteMessageListContent(
                             light = light,
                             vaultRpc = vaultRpc,
                             onLinkClick = openReplyLink,
+                            loadReferencedImageBytes = { src -> live.loadReferencedImageBytes(src) },
                         )
                         if (hasArtifacts) {
                             SessionArtifactsTail(
                                 deliverables = deliv,
                                 changesSummary = changesSummary,
-                                images = remember(turn, windowedItems, deliverablesByTurn, changesSummaries, referencedImageMemo) {
-                                    referencedImageMemo.refsForTurn(
+                                images = remember(activeSessionId, turn, windowedItems, deliverablesByTurn, changesSummaries, referencedImageMemo) {
+                                    referencedImageMemo.tailRefsForTurn(
                                         items = windowedItems,
                                         turn = turn,
                                         deliverables = deliv,
@@ -1297,7 +1303,7 @@ internal fun chatMessageWindowStart(total: Int, windowSize: Int): Int {
 }
 
 @Composable
-private fun AssistantReplyView(
+internal fun AssistantReplyView(
     text: String,
     streaming: Boolean,
     interrupted: Boolean,
@@ -1305,6 +1311,8 @@ private fun AssistantReplyView(
     light: Boolean,
     vaultRpc: com.dsh.remote.net.DshRpc? = null,
     onLinkClick: (String) -> Unit = {},
+    /** 非空时，正文中独占一行的图片引用在原位内联成小缩略图（随流式正文出现，不再堆到尾部）。 */
+    loadReferencedImageBytes: (suspend (String) -> Result<ByteArray>)? = null,
 ) {
     // 流式期间不提取最终卡片；正文清洗内部有廉价标记预检，普通回复零正则。
     val vaultCards = remember(text, streaming) {
@@ -1313,6 +1321,18 @@ private fun AssistantReplyView(
     val bodyText = remember(text) { InjectedContext.strip(VaultClient.stripMarkers(text)) }
     // 1%~3% 微对比色阶分层：回复区靠底色差与周边区分，不画生硬边框；暗底用白叠加，浅底用墨叠加。
     val replyLayer = if (light) Color(0xFF0F172A).copy(alpha = 0.02f) else Color.White.copy(alpha = 0.025f)
+    val imageBlock: (@Composable (String, String) -> Unit)? = if (loadReferencedImageBytes == null) {
+        null
+    } else {
+        { alt, src ->
+            ReplyMarkdownImage(
+                alt = alt,
+                source = src,
+                light = light,
+                loadBytes = loadReferencedImageBytes,
+            )
+        }
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -1328,10 +1348,10 @@ private fun AssistantReplyView(
                 Column(Modifier.fillMaxWidth()) {
                     if (streaming) {
                         val split = remember(bodyText) { streamingStablePrefix(bodyText) }
-                        StreamingMarkdownBody(bodyText, split, onLinkClick = onLinkClick)
+                        StreamingMarkdownBody(bodyText, split, onLinkClick = onLinkClick, imageBlock = imageBlock)
                         Text("▍", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
                     } else {
-                        MarkdownBlock(bodyText, streaming = false, onLinkClick = onLinkClick)
+                        MarkdownBlock(bodyText, streaming = false, onLinkClick = onLinkClick, imageBlock = imageBlock)
                     }
                 }
             }
@@ -1381,7 +1401,7 @@ internal object UserBubbleColors {
 }
 
 @Composable
-private fun UserBubble(
+internal fun UserBubble(
     text: String,
     light: Boolean = false,
     images: Int = 0,
@@ -1655,6 +1675,7 @@ private fun DshCompactionRow(item: ChatTranscript.ChatItem, light: Boolean) {
                 fontSize = rowSp.sp,
                 lineHeight = (rowSp * 1.44f).sp,
                 maxLines = 1,
+                modifier = Modifier.weight(1f, fill = false),
             )
             Spacer(Modifier.width(6.dp))
             Text("·", fontSize = rowSp.sp, color = muted.copy(alpha = 0.7f))
@@ -1697,7 +1718,7 @@ private fun DshCompactionRow(item: ChatTranscript.ChatItem, light: Boolean) {
 }
 
 @Composable
-private fun DshNoticeRow(
+internal fun DshNoticeRow(
     item: ChatTranscript.ChatItem,
     light: Boolean,
     onDismissFailed: (() -> Unit)? = null,
@@ -1834,10 +1855,15 @@ internal fun normalizeReplyFileTarget(target: String): String {
 }
 
 @Composable
-private fun MarkdownBlock(text: String, streaming: Boolean, onLinkClick: (String) -> Unit = {}) {
+private fun MarkdownBlock(
+    text: String,
+    streaming: Boolean,
+    onLinkClick: (String) -> Unit = {},
+    imageBlock: (@Composable (alt: String, source: String) -> Unit)? = null,
+) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
         Column(Modifier.fillMaxWidth()) {
-            MarkdownBody(text, streaming = streaming, onLinkClick = onLinkClick)
+            MarkdownBody(text, streaming = streaming, onLinkClick = onLinkClick, imageBlock = imageBlock)
             if (streaming) Text("▍", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp)
         }
     }
@@ -2677,11 +2703,15 @@ internal fun looksLikeImageAnswer(text: String): Boolean =
  * - 交付物（present / producedPaths）那部分按对象恒等单独缓存；
  * - 只算「当前可见到、需要挂产物区的那些轮次」，历史轮次完全不碰。
  */
-internal class ReferencedImageMemo {
+internal class ReferencedImageMemo(private val sessionId: String = "") {
     private val byItem = LinkedHashMap<String, Pair<ChatTranscript.ChatItem, List<TurnImageRef>>>()
     private var deliverablesKey: Any? = null
     private var summaryKey: Any? = null
     private var deliverablesRefs: List<TurnImageRef> = emptyList()
+
+    /** 缓存键带会话前缀：同一份 memo 实例即使跨会话复用（或 items key 撞名）也不会串会话。 */
+    private fun cacheKeyOf(item: ChatTranscript.ChatItem): String =
+        if (sessionId.isBlank()) item.key else "$sessionId|${item.key}"
 
     fun refsForTurn(
         items: List<ChatTranscript.ChatItem>,
@@ -2702,11 +2732,12 @@ internal class ReferencedImageMemo {
         var merged: ArrayList<TurnImageRef>? = null
         for (item in items) {
             if (item.turn != turn || item.kind != ChatTranscript.Kind.Assistant) continue
-            val cached = byItem[item.key]
+            val cacheKey = cacheKeyOf(item)
+            val cached = byItem[cacheKey]
             val refs = if (cached != null && cached.first === item) {
                 cached.second
             } else {
-                extractTurnReferencedImages(listOf(item)).also { byItem[item.key] = item to it }
+                extractTurnReferencedImages(listOf(item)).also { byItem[cacheKey] = item to it }
             }
             if (refs.isEmpty()) continue
             val target = merged ?: ArrayList<TurnImageRef>().also { merged = it }
@@ -2718,6 +2749,30 @@ internal class ReferencedImageMemo {
         }
         val out = merged ?: return emptyList()
         return if (out.size <= 1) out else out.distinctBy { it.source }
+    }
+
+    /**
+     * 尾部缩略条要展示的图：排除已经在回复正文里内联成缩略图的独立图片行，
+     * 避免同一张图在正文与尾部出现两次；交付物/改动文件/路径引用等仍留在尾部。
+     */
+    fun tailRefsForTurn(
+        items: List<ChatTranscript.ChatItem>,
+        turn: Int,
+        deliverables: DshDeliverables.TurnDeliverables?,
+        changesSummary: DshDeliverables.ChangesSummary?,
+    ): List<TurnImageRef> {
+        val all = refsForTurn(items, turn, deliverables, changesSummary)
+        if (all.isEmpty()) return all
+        val inlineKeys = HashSet<String>()
+        for (item in items) {
+            if (item.turn != turn || item.kind != ChatTranscript.Kind.Assistant) continue
+            if (item.text.isBlank()) continue
+            com.dsh.remote.ui.md.MdBlocks.standaloneImageLines(item.text).forEach { (_, src) ->
+                inlineKeys += dedupKeyForImage(src)
+            }
+        }
+        if (inlineKeys.isEmpty()) return all
+        return all.filterNot { dedupKeyForImage(it.source) in inlineKeys }
     }
 
     /** 换会话 / 关闭会话时把引用放掉，别让旧会话的字符串一直挂在缓存里。 */

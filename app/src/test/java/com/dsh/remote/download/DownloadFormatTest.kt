@@ -152,6 +152,41 @@ class DownloadFormatTest {
     }
 
     @Test
+    fun `progressDetailText 过滤无效速度并在保存阶段给出提示`() {
+        val zeroSpeed = DownloadTaskState(
+            key = "presented:/tmp/a.apk",
+            fileName = "a.apk",
+            bytesReceived = 50L,
+            bytesTotal = 100L,
+            speedBps = 0L,
+            etaSeconds = -1L,
+        )
+        assertEquals("50% · 50 B / 100 B", zeroSpeed.progressDetailText)
+
+        val saving = zeroSpeed.copy(
+            phase = DownloadPhase.SAVING,
+            bytesReceived = 100L,
+            speedBps = 1024L,
+            etaSeconds = 0L,
+        )
+        assertEquals("100% · 100 B / 100 B · 正在保存…", saving.progressDetailText)
+    }
+
+    @Test
+    fun `DownloadRateEstimator 在字节回退时重置滑动窗口`() {
+        val est = DownloadRateEstimator(windowMs = 2_000L, minWindowMs = 400L)
+        est.onProgress(0L, 1_000L, 0L)
+        val (s1, _) = est.onProgress(500L, 1_000L, 1_000L)
+        assertTrue(s1 != null && s1 > 0L)
+
+        // 回落通道重新从 0 开始下载
+        assertEquals(null to null, est.onProgress(0L, 1_000L, 1_200L))
+        val (s2, eta2) = est.onProgress(200L, 1_000L, 2_200L)
+        assertTrue("s2=$s2", s2 != null && s2 in 180L..220L)
+        assertEquals(4L, eta2!!)
+    }
+
+    @Test
     fun `UnknownTotalProgress 单调增长且趋近但不到 100`() {
         assertEquals(0, UnknownTotalProgress.estimatePercent(0L))
         val p1 = UnknownTotalProgress.estimatePercent(256L * 1024L)

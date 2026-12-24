@@ -1,6 +1,7 @@
 package com.dsh.remote.ui.screens.chat
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -110,5 +111,69 @@ class MergedProcessRowRenderTest {
         composeRule.onAllNodesWithText("a.kt", substring = true).assertCountEquals(1)
         composeRule.onAllNodesWithText("pytest", substring = true).assertCountEquals(1)
         composeRule.onAllNodesWithText("b.kt", substring = true).assertCountEquals(1)
+    }
+
+    @Test
+    fun `three display modes keep context injections hidden and honor the step window`() {
+        val items = buildList {
+            add(ChatItem(Kind.Context, 1, "ctx1", turn = 1, text = "<runtime-context>hidden</runtime-context>"))
+            for (i in 1..5) {
+                add(
+                    ChatItem(
+                        Kind.Tool, i + 1, "t$i", turn = 1,
+                        tool = ToolInfo("c$i", "bash", """{"command":"cmd$i"}"""),
+                        toolStatus = ToolStatus.SUCCEEDED,
+                    ),
+                )
+            }
+        }
+        val group = DshChatModel.buildFlowEntries(
+            items, sessionRunning = false, transcriptView = "partial",
+            foldedReplies = "all", collapseTiming = "completion",
+        ).filterIsInstance<DshChatModel.FlowEntry.ProcessGroup>().single()
+        val expanded = mutableStateOf(false)
+        val view = mutableStateOf("partial")
+
+        composeRule.setContent {
+            MaterialTheme {
+                DshProcessGroupRow(
+                    group = group,
+                    expanded = expanded.value,
+                    onToggle = { expanded.value = !expanded.value },
+                    expandedTools = mutableStateMapOf(),
+                    light = true,
+                    view = view.value,
+                    collapseToSummary = view.value == "hidden" && !expanded.value,
+                )
+            }
+        }
+
+        // 展示部分：折叠态只铺最新 3 步，自动上下文注入不出现。
+        composeRule.onAllNodesWithText("hidden", substring = true).assertCountEquals(0)
+        composeRule.onAllNodesWithText("cmd1", substring = true).assertCountEquals(0)
+        composeRule.onAllNodesWithText("cmd2", substring = true).assertCountEquals(0)
+        composeRule.onAllNodesWithText("cmd3", substring = true).assertCountEquals(1)
+        composeRule.onAllNodesWithText("cmd5", substring = true).assertCountEquals(1)
+        composeRule.onNodeWithText("5步 · 还有2步", substring = true).assertExists()
+
+        // 不展示：折叠为一行摘要；点击展开后铺出全部 5 步。
+        composeRule.runOnIdle {
+            view.value = "hidden"
+            expanded.value = false
+        }
+        composeRule.onAllNodesWithText("cmd5", substring = true).assertCountEquals(0)
+        composeRule.onNodeWithText("· 5 次工具调用", substring = true).assertExists()
+
+        composeRule.runOnIdle { expanded.value = true }
+        composeRule.onAllNodesWithText("cmd1", substring = true).assertCountEquals(1)
+        composeRule.onAllNodesWithText("cmd5", substring = true).assertCountEquals(1)
+
+        // 全部展示：即使把展开态置回 false，也完整铺开。
+        composeRule.runOnIdle {
+            view.value = "all"
+            expanded.value = false
+        }
+        composeRule.onAllNodesWithText("cmd1", substring = true).assertCountEquals(1)
+        composeRule.onAllNodesWithText("cmd5", substring = true).assertCountEquals(1)
     }
 }

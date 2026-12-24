@@ -508,7 +508,11 @@ class DshRpc(
     ): ByteArray {
         val body = resp.body ?: return ByteArray(0)
         if (onProgress == null) return body.bytes()
-        val declaredTotal = body.contentLength().takeIf { it > 0L } ?: 0L
+        // E2EE 拦截器重建响应体时 contentLength 为 -1，优先从原始响应头取真实总长
+        val declaredTotal = parseTotalBytes(resp.header("Content-Length"), resp.header("Content-Range"))
+            .takeIf { it > 0L }
+            ?: body.contentLength().takeIf { it > 0L }
+            ?: 0L
         if (declaredTotal > Int.MAX_VALUE) throw ProtocolException("响应体过大（${declaredTotal} 字节）")
         val out = java.io.ByteArrayOutputStream(
             if (declaredTotal > 0L) declaredTotal.toInt() else 32 * 1024,

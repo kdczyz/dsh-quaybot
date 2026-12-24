@@ -10,6 +10,26 @@ import org.junit.Test
 class MdBlocksTest {
 
     @Test
+    fun `standalone image lines parse as Image only when slot is enabled`() {
+        val md = "说明\n\n![图标](/w/icon.png)\n\n<img src=\"" + "/w/b.png" + "\">"
+        val off = MdBlocks.parse(md)
+        assertTrue(off.none { it.kind == MdBlocks.Kind.Image })
+        val on = MdBlocks.parse(md, withImages = true)
+        val images = on.filter { it.kind == MdBlocks.Kind.Image }
+        assertEquals(listOf("/w/icon.png", "/w/b.png"), images.map { it.text })
+        assertEquals(listOf("图标", ""), images.map { it.summary })
+        assertTrue("图片行两侧的正文段落仍保留", on.any { it.kind == MdBlocks.Kind.Paragraph && it.text.contains("说明") })
+    }
+
+    @Test
+    fun `standalone image helper skips fenced code blocks`() {
+        val md = "```md\n![示例](/w/fake.png)\n```\n![真图](/w/real.png)"
+        assertEquals(listOf("真图" to "/w/real.png"), MdBlocks.standaloneImageLines(md).map { it.first to it.second })
+        assertEquals("alt" to "/w/a.png", MdBlocks.standaloneImageLine("![alt](/w/a.png \"title\")"))
+        assertEquals(null, MdBlocks.standaloneImageLine("文字里提到 ![alt](/w/a.png) 不算独立行"))
+    }
+
+    @Test
     fun `complete table parses header body and alignment`() {
         val md = """
             | 项目 | 配置 |

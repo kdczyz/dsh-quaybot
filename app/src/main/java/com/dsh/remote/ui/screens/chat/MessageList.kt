@@ -51,13 +51,19 @@ import androidx.compose.ui.unit.sp
 internal fun ReplicaMessageList(
     messages: List<ReplicaMessage>,
     listState: LazyListState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(
+        start = 16.dp,
+        end = 16.dp,
+        top = 88.dp,
+        bottom = 96.dp,
+    ),
 ) {
     LazyColumn(
         state = listState,
         modifier = modifier,
         // 顶部留白给悬浮顶栏（状态栏 + 顶栏约 80dp），底部留白给悬浮输入胶囊
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 88.dp, bottom = 96.dp),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         items(messages) { msg ->

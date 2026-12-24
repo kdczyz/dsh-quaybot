@@ -5,12 +5,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-/** 连接类型：SSH 托管隧道 / Remote Gateway 直连 / 手机本机自托管 DSH。 */
+/** 连接类型：SSH 托管隧道 / Remote Gateway 直连 / 手机本机自托管 DSH / 远端 Codex CLI / 远端 Antigravity CLI。 */
 @Serializable
 enum class ConnectionKind {
     @SerialName("ssh") SSH,
     @SerialName("gateway") GATEWAY,
     @SerialName("local") LOCAL,
+    @SerialName("codex") CODEX,
+    @SerialName("antigravity") ANTIGRAVITY,
 }
 
 /**
@@ -54,11 +56,46 @@ data class GatewayEntry(
     val password: String = "",
     /** 关联导入的私钥文件名（可选）；空 = 用密码或扫描全部已导入密钥 */
     val keyName: String = "",
+    // --- Codex 远程 CLI（SSH）字段 ---
+    /** 远端 codex 可执行文件路径；空 = 自动探测 */
+    val codexPath: String = "",
+    /** 新建 Codex 会话时的远端工作目录；空 = 远端默认 */
+    val codexCwd: String = "",
+    /** 远端 app-server 监听端口；0 = 自动挑选 */
+    val codexPort: Int = 0,
+    /** 启动远端 Codex app-server 时注入的环境变量（每行 KEY=VALUE，随注册表加密保存） */
+    val codexEnv: String = "",
+    // --- Antigravity 远程 CLI（SSH + ACP stdio）字段 ---
+    /** 远端 agy 可执行文件路径；空 = 自动探测 */
+    val antigravityPath: String = "",
+    /** 新建 Antigravity 会话时的远端工作目录；空 = 远端 HOME */
+    val antigravityCwd: String = "",
+    /**
+     * 是否使用 Antigravity 桌面版数据目录（`~/.gemini/antigravity`）。
+     * 新版默认 true，优先挂载运行中的桌面版 Hub `language_server`。
+     */
+    val antigravityUseDesktopData: Boolean = true,
+    /**
+     * 显式指定的 Antigravity 数据目录名（`antigravity` / `antigravity-ide` / `antigravity-cli`）；
+     * 为空时根据 [antigravityUseDesktopData] 决定。
+     */
+    val antigravityAppDataDir: String = "",
+    /**
+     * 一次性迁移标记：旧版落盘 `antigravityUseDesktopData = false` 的主机在首次加载注册表时
+     * 自动升级为桌面版模式（`antigravity`），此后保留用户手动切换选择。
+     */
+    val antigravityDesktopMigrated: Boolean = true,
     /**
      * 接管已有实例：远端若存在「用别的命令启动」的 dsh 网关，照样接管复用，
      * 不报错、尽量不重启进程（重启会打断该实例上正在跑的会话）。
      */
     val adopt: Boolean = false,
+    /**
+     * 远端 Codex / Antigravity 的传输模式：
+     * - `"ssh"`（默认，兼容历史配置）：SSH 隧道直连宿主机；
+     * - `"gateway"`：经 QuayRemote 网关（同局域网直连优先 + 多中继 E2EE v2 自动容灾）。
+     */
+    val remoteTransport: String = REMOTE_TRANSPORT_SSH,
     // --- Remote Gateway 连接字段 ---
     /** 对外通告根 URL，可含挂载前缀，如 https://dsh.example.com/dsh/ */
     val url: String = "",
@@ -95,6 +132,12 @@ data class GatewayEntry(
     val lastTestedAt: Long = 0,
     val lastTestSummary: String = "",
 )
+
+const val REMOTE_TRANSPORT_SSH = "ssh"
+const val REMOTE_TRANSPORT_GATEWAY = "gateway"
+
+fun GatewayEntry.isGatewayRemoteTransport(): Boolean =
+    remoteTransport.equals(REMOTE_TRANSPORT_GATEWAY, ignoreCase = true)
 
 private val TOKEN_PARAM_REGEX = Regex("""(?:[?&]|^)token=([^&#\s]+)""")
 private val FRAGMENT_PSK_REGEX = Regex("""(?:#|&)k=([A-Za-z0-9_-]{16,})""")
@@ -245,6 +288,13 @@ fun parseConnectLink(raw: String): Pair<String, String>? {
     return rootUrl to password
 }
 
+/** 解析 Antigravity 条目最终应使用的远端 `--app_data_dir` 名称。 */
+fun GatewayEntry.resolvedAntigravityAppDataDir(): String {
+    val explicit = antigravityAppDataDir.trim()
+    if (explicit.isNotEmpty()) return explicit
+    return if (antigravityUseDesktopData) "antigravity" else "antigravity-cli"
+}
+
 /** 客户端网关注册表。 */
 @Serializable
 data class GatewayRegistry(val entries: List<GatewayEntry> = emptyList()) {
@@ -252,8 +302,34 @@ data class GatewayRegistry(val entries: List<GatewayEntry> = emptyList()) {
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-        fun decode(text: String): GatewayRegistry = runCatching { json.decodeFromString<GatewayRegistry>(text) }
-            .getOrDefault(GatewayRegistry())
+        fun decode(text: String): GatewayRegistry {
+            val raw = runCatching { json.decodeFromString<GatewayRegistry>(text) }
+                .getOrDefault(GatewayRegistry())
+            return migrateLegacyEntries(raw, text)
+        }
+
+        /**
+         * 旧版注册表没有 `antigravityDesktopMigrated` 字段，且默认把 `antigravityUseDesktopData` 写成了 `false`。
+         * 升级首次解码时自动把旧 Antigravity 主机迁移到桌面版模式（`antigravity`）；
+         * 迁移完成后字段 `antigravityDesktopMigrated = true` 会随下次保存落盘，后续用户若手动切回 CLI 不会被覆盖。
+         */
+        internal fun migrateLegacyEntries(registry: GatewayRegistry, rawJson: String): GatewayRegistry {
+            if (rawJson.contains("\"antigravityDesktopMigrated\"")) return registry
+            var changed = false
+            val migrated = registry.entries.map { entry ->
+                if (entry.kind == ConnectionKind.ANTIGRAVITY && entry.antigravityAppDataDir.isBlank()) {
+                    changed = true
+                    entry.copy(
+                        antigravityUseDesktopData = true,
+                        antigravityAppDataDir = "antigravity",
+                        antigravityDesktopMigrated = true,
+                    )
+                } else {
+                    entry
+                }
+            }
+            return if (changed) GatewayRegistry(migrated) else registry
+        }
     }
 
     fun encode(): String = json.encodeToString(this)

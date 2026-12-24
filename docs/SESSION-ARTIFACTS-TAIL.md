@@ -39,7 +39,27 @@ LazyColumn(reverseLayout = true) 索引 0 = 最下
   - 新一轮真的交付了新产物 → 原地切到新一轮，同一条目、不重建。
   「有可显示内容」= 交付文件 / 改动文件 / 写入产物任一非空（`hasRenderableArtifacts`），
   只有图片的轮次也算 —— 图片由堆叠图片卡片画出来。
-- **引用图**：同样只在尾部显示，取尾部那一轮（`ReferencedImageMemo`）。
+- **引用图（2026-12 调整）**：
+  - 回复正文里独占一行的 `![alt](path)` / `<img src>` 由 Markdown 渲染器在原位置
+    内联成小缩略图（上限 200×120dp，点击全屏），流式期间随正文出现，不再等到回复
+    结束后和产物卡片一起出现。
+  - 交付物/改动文件/路径引用里的图片仍挂在尾部，但改为 **52dp 缩略片的紧凑条**
+    （`TurnStackedImageDeck`），视觉量级回到「回复注脚」，不再与产物卡片同级。
+  - 尾部用 `ReferencedImageMemo.tailRefsForTurn` 排除已内联的图片，避免重复显示；
+    memo 缓存键带会话前缀，杜绝跨会话串图。
+
+## 跨会话隔离（引用图串会话）
+
+「A 会话引用的照片出现在 B 会话」的根因不在渲染层，而在切会话窗口期的数据串写：
+
+1. `openSession` 先改 `sessionId`、后等新会话的 follow 流建立；这段窗口里旧会话的
+   follow snapshot / event 仍可能到达并写入共享 `transcript`（取消是协作式的，且
+   `followGeneration` 尚未递增）。现在 `openFollowStream` 同时校验代际与会话 ID，
+   `onFollowItem` 也带 `sid` 并在写入前核对；切会话时立即递增代际、清空流式显示队列。
+2. `fetchChangesSummary` / `refreshProjections` / `refreshCards` 等异步回包按会话 ID
+   二次校验，旧会话的改动摘要（含图片文件名单）和投影不再写进新会话同 seq/同状态。
+3. 切到不同会话时清空上一会话的乐观气泡与队列占位；`scheduleCacheSave` 延迟落盘前
+   校验会话未变，避免旧调度把新会话状态写进旧上下文。
 
 ## 掉帧治理（同一处改动里做的）
 
@@ -56,7 +76,9 @@ LazyColumn(reverseLayout = true) 索引 0 = 最下
 
 - `SessionArtifactsTailTest`：尾部轮次选取（新轮无产物时保留旧轮、新轮有产物时切换、
   忽略 turn ≤ 0）、`hasRenderableArtifacts`、`collapsesToSummary`、`toolCallSummarySuffix`、
-  `liveWindow` 窗口、长轨迹默认不展开、`looksLikeImageAnswer`、`ReferencedImageMemo` 合并去重。
+  `liveWindow` 窗口、长轨迹默认不展开、`looksLikeImageAnswer`、`ReferencedImageMemo` 合并去重、
+  `tailRefsForTurn` 排除正文已内联图片。
+- `MdBlocksTest`：`withImages` 开关下独占一行图片的块级解析、围栏代码块跳过。
 - `./gradlew :app:testDebugUnitTest`（306 项全绿）、`./gradlew :app:assembleDebug` 通过。
 
 ## 已知取舍

@@ -175,4 +175,28 @@ class SessionArtifactsTailTest {
         // 别的轮次没有混进来
         assertTrue(refs.none { it.source == "/w/c.png" })
     }
+
+    @Test
+    fun `tail refs drop images rendered inline in the reply body`() {
+        val memo = ReferencedImageMemo("sess-a")
+        val items = listOf(
+            assistant(
+                "a1",
+                "处理完成：\n\n![示意图](/w/icon.png)\n\n路径在 `/w/code.png`，另一个链接 [图](/w/link.png)",
+                turn = 2,
+                seq = 1,
+            ),
+        )
+        val refs = memo.tailRefsForTurn(
+            items,
+            turn = 2,
+            deliverables = deliverables(2, presented = listOf("/w/d.png")),
+            changesSummary = null,
+        )
+        val sources = refs.map { it.source }
+        assertFalse("独占一行的图片已内联渲染，不应再进尾部", sources.contains("/w/icon.png"))
+        assertTrue("路径引用仍留在尾部", sources.contains("/w/code.png"))
+        assertTrue("图片链接仍在尾部", sources.contains("/w/link.png"))
+        assertTrue("交付物图片仍在尾部", sources.contains("/w/d.png"))
+    }
 }

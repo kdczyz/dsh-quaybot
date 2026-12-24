@@ -49,7 +49,7 @@ internal fun WorkStepsSettings(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SettingsCard(title = "工作步骤显示") {
             Text(
-                "三档控制轨迹折叠程度；不展示与展示部分都可点标题展开查看全部轨迹。",
+                "三档控制轨迹折叠程度；思考内容单行向左匀速滚动，完整展示全部思考。不展示与展示部分都可点标题展开查看全部轨迹。",
                 color = TextGray,
                 fontSize = 12.5.sp,
                 lineHeight = 18.sp,

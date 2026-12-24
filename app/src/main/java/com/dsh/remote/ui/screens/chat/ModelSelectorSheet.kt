@@ -1,5 +1,6 @@
 package com.dsh.remote.ui.screens.chat
 
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,17 +8,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,7 +29,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
@@ -45,6 +47,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,12 +56,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.remote.gateway.BotModeModelSync
@@ -72,6 +83,71 @@ private val AccentBlue: Color get() = LinkBlue
 private val TrackBg: Color get() = ChipBg
 
 private enum class ModelSheetPane { MAIN, ALL_MODELS, PERMISSIONS, DELIVERY }
+
+internal data class GroupedModels(
+    val favourites: List<LiveSession.ModelOption>,
+    val othersByProvider: Map<String, List<LiveSession.ModelOption>>,
+) {
+    val isEmpty: Boolean get() = favourites.isEmpty() && othersByProvider.isEmpty()
+}
+
+/**
+ * 过滤、去重并把已收藏模型置顶拆分：
+ * - [GroupedModels.favourites]：匹配当前搜索词且已收藏的模型，始终排在列表最前；
+ * - [GroupedModels.othersByProvider]：其余匹配模型，保持按提供方分组。
+ */
+internal fun partitionAndGroupModels(
+    catalog: List<LiveSession.ModelOption>,
+    query: String,
+    favouriteIds: Set<String>,
+): GroupedModels {
+    val q = query.trim()
+    val unique = catalog.distinctBy { "${it.provider}/${it.modelId}" }
+    val filtered = if (q.isEmpty()) {
+        unique
+    } else {
+        unique.filter {
+            it.modelName.contains(q, ignoreCase = true) ||
+                it.modelId.contains(q, ignoreCase = true) ||
+                it.providerName.contains(q, ignoreCase = true) ||
+                it.provider.contains(q, ignoreCase = true)
+        }
+    }
+    val (favs, others) = filtered.partition { "${it.provider}/${it.modelId}" in favouriteIds }
+    return GroupedModels(
+        favourites = favs,
+        othersByProvider = others.groupBy { it.providerName },
+    )
+}
+
+/** 本地持久化收藏模型集合（与 DSH 共用 `dsh-remote` SharedPreferences，按端独立 key）。 */
+@Composable
+internal fun rememberPersistedFavouriteModels(prefsKey: String): MutableState<Set<String>> {
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.applicationContext.getSharedPreferences("dsh-remote", Context.MODE_PRIVATE)
+    }
+    return remember(prefs, prefsKey) {
+        mutableStateOf(prefs.getStringSet(prefsKey, emptySet())?.toSet().orEmpty())
+    }
+}
+
+internal fun togglePersistedFavouriteModel(
+    context: Context,
+    prefsKey: String,
+    state: MutableState<Set<String>>,
+    provider: String,
+    modelId: String,
+) {
+    val key = "$provider/$modelId"
+    val next = if (key in state.value) state.value - key else state.value + key
+    state.value = next
+    context.applicationContext
+        .getSharedPreferences("dsh-remote", Context.MODE_PRIVATE)
+        .edit()
+        .putStringSet(prefsKey, next)
+        .apply()
+}
 
 /**
  * 模型与推理配置底部弹窗（参考图四布局，浅色高对比适配聊天页，全量对接 DSH 服务端）：
@@ -92,6 +168,7 @@ internal fun ModelSelectorSheet(
     permissionCatalog: List<LiveSession.PermissionOption>,
     permissionLabel: String,
     onSelectModel: (provider: String, model: String, effort: String?) -> Unit,
+    onSelectEffort: ((provider: String, model: String, effort: String) -> Unit)? = null,
     onToggleFavourite: (provider: String, model: String) -> Unit,
     onSetPromptMode: (String) -> Unit,
     onSetPermission: (String) -> Unit,
@@ -118,6 +195,8 @@ internal fun ModelSelectorSheet(
     } else {
         permissionLabel
     }
+    val effortSelect: (String, String, String) -> Unit = onSelectEffort
+        ?: { provider, model, effort -> onSelectModel(provider, model, effort) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -149,9 +228,11 @@ internal fun ModelSelectorSheet(
                 onSelectFollowDefault = onSelectFollowDefault,
                 onOpenAllModels = { pane = ModelSheetPane.ALL_MODELS },
                 onSelectModel = onSelectModel,
+                onSelectEffort = effortSelect,
                 onOpenDeliveryPane = { pane = ModelSheetPane.DELIVERY },
                 onOpenPermissionPane = { pane = ModelSheetPane.PERMISSIONS },
                 onRefreshCatalog = onRefreshCatalog,
+                onToggleFavourite = onToggleFavourite,
             )
             ModelSheetPane.ALL_MODELS -> AllModelsPane(
                 catalog = catalog,
@@ -218,9 +299,11 @@ private fun ModelMainPane(
     onSelectFollowDefault: (() -> Unit)?,
     onOpenAllModels: () -> Unit,
     onSelectModel: (String, String, String?) -> Unit,
+    onSelectEffort: (String, String, String) -> Unit,
     onOpenDeliveryPane: () -> Unit,
     onOpenPermissionPane: () -> Unit,
     onRefreshCatalog: () -> Unit,
+    onToggleFavourite: (String, String) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -243,6 +326,7 @@ private fun ModelMainPane(
             currentModel != null -> "${currentModel.provider}/${currentModel.model}"
             else -> "点击选择服务端可用模型"
         }
+        val activeBrand = currentOption?.modelBrandOrNull() ?: currentModel?.modelBrandOrNull()
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = CardBg,
@@ -256,15 +340,11 @@ private fun ModelMainPane(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(AccentBlue.copy(alpha = 0.12f)),
-                ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(18.dp))
-                }
+                ModelBrandBadge(
+                    brand = activeBrand,
+                    badgeSize = 36.dp,
+                    selected = true,
+                )
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -283,6 +363,10 @@ private fun ModelMainPane(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (currentOption?.quota?.hasData == true) {
+                        Spacer(Modifier.height(6.dp))
+                        ModelQuotaChips(quota = currentOption.quota)
+                    }
                 }
                 Icon(
                     Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -314,7 +398,7 @@ private fun ModelMainPane(
                 activeEffortId = activeEffortId,
                 light = DshTheme.isLight,
                 onSelectEffort = { eid ->
-                    onSelectModel(currentModel.provider, currentModel.model, eid)
+                    onSelectEffort(currentModel.provider, currentModel.model, eid)
                 },
             )
         } else {
@@ -354,7 +438,7 @@ private fun ModelMainPane(
                 onClick = {
                     if (currentModel != null && efforts.size > 1) {
                         val next = efforts[(activeIdx + 1) % efforts.size]
-                        onSelectModel(currentModel.provider, currentModel.model, next.id)
+                        onSelectEffort(currentModel.provider, currentModel.model, next.id)
                     }
                 },
                 modifier = Modifier.weight(1f),
@@ -392,28 +476,10 @@ private fun ModelMainPane(
             }
         }
 
-        val favOptions = catalog.filter { "${it.provider}/${it.modelId}" in favouriteIds }
+        val favOptions = catalog
+            .distinctBy { "${it.provider}/${it.modelId}" }
+            .filter { "${it.provider}/${it.modelId}" in favouriteIds }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (isBotMode && onSelectFollowDefault != null) {
-                val defSubtitle = defaultModel?.let { "当前默认：${it.modelName} (${it.provider}/${it.model})" }
-                    ?: "随 DSH 全局默认模型自动更新"
-                ModelQuickCard(
-                    title = "跟随 DSH 默认",
-                    subtitle = defSubtitle,
-                    selected = isFollowingDefault,
-                    onClick = onSelectFollowDefault,
-                )
-            } else {
-                defaultModel?.let { def ->
-                    val isSelected = currentModel?.provider == def.provider && currentModel.model == def.model
-                    ModelQuickCard(
-                        title = "服务器默认",
-                        subtitle = "${def.modelName} (${def.provider}/${def.model})",
-                        selected = isSelected,
-                        onClick = { onSelectModel(def.provider, def.model, def.reasoningEffort) },
-                    )
-                }
-            }
             favOptions.forEach { opt ->
                 val isSelected = (!isBotMode || !isFollowingDefault) &&
                     currentModel?.provider == opt.provider &&
@@ -421,9 +487,39 @@ private fun ModelMainPane(
                 ModelQuickCard(
                     title = opt.modelName,
                     subtitle = "${opt.providerName} · ${opt.modelId}",
+                    brand = opt.modelBrandOrNull(),
                     selected = isSelected,
+                    isFavourite = true,
+                    quota = opt.quota,
+                    onToggleFavourite = { onToggleFavourite(opt.provider, opt.modelId) },
                     onClick = { onSelectModel(opt.provider, opt.modelId, opt.defaultEffort) },
                 )
+            }
+            if (isBotMode && onSelectFollowDefault != null) {
+                val defSubtitle = defaultModel?.let { "当前默认：${it.modelName} (${it.provider}/${it.model})" }
+                    ?: "随 DSH 全局默认模型自动更新"
+                ModelQuickCard(
+                    title = "跟随 DSH 默认",
+                    subtitle = defSubtitle,
+                    brand = defaultModel?.modelBrandOrNull(),
+                    selected = isFollowingDefault,
+                    onClick = onSelectFollowDefault,
+                )
+            } else {
+                defaultModel?.let { def ->
+                    val isSelected = currentModel?.provider == def.provider && currentModel.model == def.model
+                    val defQuota = catalog.firstOrNull {
+                        it.provider == def.provider && it.modelId == def.model
+                    }?.quota
+                    ModelQuickCard(
+                        title = "服务器默认",
+                        subtitle = "${def.modelName} (${def.provider}/${def.model})",
+                        brand = def.modelBrandOrNull(),
+                        selected = isSelected,
+                        quota = defQuota,
+                        onClick = { onSelectModel(def.provider, def.model, def.reasoningEffort) },
+                    )
+                }
             }
             if (catalog.isEmpty() && !loading) {
                 Surface(
@@ -747,7 +843,11 @@ private fun QuickTile(
 private fun ModelQuickCard(
     title: String,
     subtitle: String,
+    brand: ModelBrand? = null,
     selected: Boolean,
+    isFavourite: Boolean = false,
+    quota: LiveSession.ModelQuota? = null,
+    onToggleFavourite: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -761,17 +861,18 @@ private fun ModelQuickCard(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            modifier = Modifier.padding(
+                start = 14.dp,
+                end = if (onToggleFavourite != null) 6.dp else 14.dp,
+                top = 13.dp,
+                bottom = 13.dp,
+            ),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(AccentBlue.copy(alpha = 0.12f)),
-            ) {
-                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(17.dp))
-            }
+            ModelBrandBadge(
+                brand = brand,
+                badgeSize = 34.dp,
+                selected = selected,
+            )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -789,9 +890,23 @@ private fun ModelQuickCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (quota?.hasData == true) {
+                    Spacer(Modifier.height(5.dp))
+                    ModelQuotaChips(quota = quota)
+                }
             }
             if (selected) {
                 Icon(Icons.Filled.Check, contentDescription = "已选中", tint = AccentBlue, modifier = Modifier.size(19.dp))
+            }
+            if (onToggleFavourite != null) {
+                IconButton(onClick = onToggleFavourite) {
+                    Icon(
+                        imageVector = if (isFavourite) Icons.Filled.Star else Icons.Filled.StarOutline,
+                        contentDescription = if (isFavourite) "取消收藏" else "收藏模型",
+                        tint = if (isFavourite) Color(0xFFF59E0B) else Color(0xFF9CA3AF),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
@@ -813,21 +928,38 @@ private fun AllModelsPane(
     onToggleFavourite: (String, String) -> Unit,
 ) {
     val q = searchQuery.trim()
-    val filtered = remember(catalog, q) {
-        if (q.isEmpty()) catalog
-        else catalog.filter {
-            it.modelName.contains(q, ignoreCase = true) ||
-                it.modelId.contains(q, ignoreCase = true) ||
-                it.providerName.contains(q, ignoreCase = true) ||
-                it.provider.contains(q, ignoreCase = true)
+    val partitioned = remember(catalog, q, favouriteIds) {
+        partitionAndGroupModels(catalog, q, favouriteIds)
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(q) {
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            listState.scrollToItem(0)
         }
     }
-    val grouped = remember(filtered) { filtered.groupBy { it.providerName } }
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val paneHeight = (screenHeightDp * 0.72f).dp.coerceIn(320.dp, 580.dp)
+    // 阻断模型列表的越界滚动/惯性向上冒泡到 ModalBottomSheet，避免上下滑动列表时误拖整个抽屉或卡顿。
+    // 顶部拖动手柄与标题栏仍可正常下拉关闭抽屉。
+    val blockSheetNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = Offset(0f, available.y)
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity = Velocity(0f, available.y)
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 320.dp, max = 580.dp)
+            .height(paneHeight)
             .navigationBarsPadding()
             .padding(horizontal = 16.dp),
     ) {
@@ -884,7 +1016,7 @@ private fun AllModelsPane(
                     }
                 }
             }
-            filtered.isEmpty() -> {
+            partitioned.isEmpty -> {
                 Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
@@ -902,77 +1034,85 @@ private fun AllModelsPane(
                 }
             }
             else -> {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).padding(bottom = 16.dp),
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .nestedScroll(blockSheetNestedScroll),
                 ) {
-                    grouped.forEach { (providerName, models) ->
-                        item(key = "hdr#$providerName") {
-                            Text(
-                                text = providerName,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = InkSecondary,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp),
-                            )
-                        }
-                        items(models, key = { "${it.provider}/${it.modelId}" }) { model ->
-                            val selected = (!isBotMode || !isFollowingDefault) &&
-                                currentModel?.provider == model.provider &&
-                                currentModel.model == model.modelId
-                            val isFav = "${model.provider}/${model.modelId}" in favouriteIds
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = CardBg,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) AccentBlue.copy(alpha = 0.5f) else CardBorder,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        onSelectModel(model.provider, model.modelId, model.defaultEffort)
-                                    },
-                            ) {
+                    LazyColumn(
+                        state = listState,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (partitioned.favourites.isNotEmpty()) {
+                            item(key = "hdr#__favourites__", contentType = "header") {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp),
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = model.modelName,
-                                            fontSize = 15.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = InkPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "${model.provider}/${model.modelId}",
-                                            fontSize = 12.sp,
-                                            color = InkSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (selected) {
-                                        Icon(
-                                            Icons.Filled.Check,
-                                            contentDescription = "当前模型",
-                                            tint = AccentBlue,
-                                            modifier = Modifier.size(19.dp).padding(end = 2.dp),
-                                        )
-                                    }
-                                    IconButton(onClick = { onToggleFavourite(model.provider, model.modelId) }) {
-                                        Icon(
-                                            imageVector = if (isFav) Icons.Filled.Star else Icons.Filled.StarOutline,
-                                            contentDescription = if (isFav) "取消收藏" else "收藏模型",
-                                            tint = if (isFav) Color(0xFFF59E0B) else Color(0xFF9CA3AF),
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        contentDescription = null,
+                                        tint = Color(0xFFF59E0B),
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "已收藏",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = InkSecondary,
+                                    )
                                 }
+                            }
+                            items(
+                                items = partitioned.favourites,
+                                key = { "fav#${it.provider}/${it.modelId}" },
+                                contentType = { "model" },
+                            ) { model ->
+                                val selected = (!isBotMode || !isFollowingDefault) &&
+                                    currentModel?.provider == model.provider &&
+                                    currentModel.model == model.modelId
+                                AllModelsRow(
+                                    model = model,
+                                    selected = selected,
+                                    isFav = true,
+                                    onSelect = {
+                                        onSelectModel(model.provider, model.modelId, model.defaultEffort)
+                                    },
+                                    onToggleFavourite = { onToggleFavourite(model.provider, model.modelId) },
+                                )
+                            }
+                        }
+                        partitioned.othersByProvider.forEach { (providerName, models) ->
+                            item(key = "hdr#$providerName", contentType = "header") {
+                                Text(
+                                    text = providerName,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = InkSecondary,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp),
+                                )
+                            }
+                            items(
+                                items = models,
+                                key = { "${it.provider}/${it.modelId}" },
+                                contentType = { "model" },
+                            ) { model ->
+                                val selected = (!isBotMode || !isFollowingDefault) &&
+                                    currentModel?.provider == model.provider &&
+                                    currentModel.model == model.modelId
+                                AllModelsRow(
+                                    model = model,
+                                    selected = selected,
+                                    isFav = false,
+                                    onSelect = {
+                                        onSelectModel(model.provider, model.modelId, model.defaultEffort)
+                                    },
+                                    onToggleFavourite = { onToggleFavourite(model.provider, model.modelId) },
+                                )
                             }
                         }
                     }
@@ -980,4 +1120,124 @@ private fun AllModelsPane(
             }
         }
     }
+}
+
+@Composable
+private fun AllModelsRow(
+    model: LiveSession.ModelOption,
+    selected: Boolean,
+    isFav: Boolean,
+    onSelect: () -> Unit,
+    onToggleFavourite: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = CardBg,
+        border = BorderStroke(
+            1.dp,
+            if (selected) AccentBlue.copy(alpha = 0.5f) else CardBorder,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onSelect),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+        ) {
+            ModelBrandBadge(
+                brand = model.modelBrandOrNull(),
+                badgeSize = 32.dp,
+                selected = selected,
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = model.modelName,
+                    fontSize = 15.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${model.provider}/${model.modelId}",
+                    fontSize = 12.sp,
+                    color = InkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (model.quota?.hasData == true) {
+                    Spacer(Modifier.height(5.dp))
+                    ModelQuotaChips(quota = model.quota)
+                }
+            }
+            if (selected) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "当前模型",
+                    tint = AccentBlue,
+                    modifier = Modifier.size(19.dp).padding(end = 2.dp),
+                )
+            }
+            IconButton(onClick = onToggleFavourite) {
+                Icon(
+                    imageVector = if (isFav) Icons.Filled.Star else Icons.Filled.StarOutline,
+                    contentDescription = if (isFav) "取消收藏" else "收藏模型",
+                    tint = if (isFav) Color(0xFFF59E0B) else Color(0xFF9CA3AF),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 五小时 / 每周剩余额度百分比徽标。 */
+@Composable
+private fun ModelQuotaChips(
+    quota: LiveSession.ModelQuota?,
+    modifier: Modifier = Modifier,
+) {
+    if (quota == null || !quota.hasData) return
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier,
+    ) {
+        if (quota.fiveHourPercent != null || quota.fiveHourDisabled) {
+            QuotaChip(
+                label = if (quota.fiveHourDisabled) "5小时 —" else "5小时 ${quota.fiveHourPercent}%",
+                percent = if (quota.fiveHourDisabled) null else quota.fiveHourPercent,
+            )
+        }
+        if (quota.weeklyPercent != null || quota.weeklyDisabled) {
+            QuotaChip(
+                label = if (quota.weeklyDisabled) "每周 —" else "每周 ${quota.weeklyPercent}%",
+                percent = if (quota.weeklyDisabled) null else quota.weeklyPercent,
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuotaChip(label: String, percent: Int?) {
+    val light = DshTheme.isLight
+    val color = when {
+        percent == null -> InkSecondary
+        percent >= 30 -> if (light) Color(0xFF16A34A) else Color(0xFF4ADE80)
+        percent >= 10 -> if (light) Color(0xFFD97706) else Color(0xFFFBBF24)
+        else -> if (light) Color(0xFFDC2626) else Color(0xFFF87171)
+    }
+    Text(
+        text = label,
+        fontSize = 10.5.sp,
+        fontWeight = FontWeight.Medium,
+        color = color,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = 0.12f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
 }

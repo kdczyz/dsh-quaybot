@@ -27,3 +27,6 @@ progress.md
 
 # macOS AppleDouble 元数据垃圾
 ._*
+
+# 本地 Codex 附件缓存
+.codex-attachments/

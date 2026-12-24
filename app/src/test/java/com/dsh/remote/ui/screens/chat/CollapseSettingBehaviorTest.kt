@@ -5,6 +5,7 @@ import com.dsh.remote.gateway.ChatTranscript.Kind
 import com.dsh.remote.gateway.ChatTranscript.ToolInfo
 import com.dsh.remote.gateway.ChatTranscript.ToolStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
