@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>QuayBot · 对话动效预览</title>
+  <style>
+    :root {
+      --bg: #111318;
+      --card: #1b1f27;
+      --ink: #eef1f6;
+      --muted: #9aa3b2;
+      --accent: #3b7bff;
+      --stop: #eceef4;
+      --fast: 180ms;
+      --standard: 260ms;
+      --effects: 150ms;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background: radial-gradient(800px 480px at 20% 0%, rgba(59,123,255,.12), transparent 60%), var(--bg);
+      color: var(--ink);
+      font-family: Inter, "PingFang SC", "Noto Sans SC", sans-serif;
+    }
+    main { width: min(920px, 100%); margin: 0 auto; padding: 40px 20px 64px; }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    p { color: var(--muted); line-height: 1.55; }
+    .toolbar { display: flex; gap: 12px; flex-wrap: wrap; margin: 20px 0 28px; }
+    button.ctrl {
+      border: 0; border-radius: 999px; padding: 8px 14px; cursor: pointer;
+      background: #2a3140; color: var(--ink);
+    }
+    .phone {
+      width: 390px; max-width: 100%; margin: 0 auto; background: #0d0f14;
+      border: 1px solid rgba(255,255,255,.08); border-radius: 28px; padding: 18px 16px 20px;
+    }
+    .bubble {
+      background: var(--card); border-radius: 16px; padding: 12px 14px; margin-bottom: 16px;
+      transition: transform var(--fast) ease, opacity var(--effects) ease;
+    }
+    .composer {
+      display: flex; align-items: center; gap: 10px;
+      background: #171b22; border-radius: 22px; padding: 10px 10px 10px 14px;
+    }
+    .composer input {
+      flex: 1; border: 0; outline: none; background: transparent; color: var(--ink); font-size: 15px;
+    }
+    .fab {
+      width: 36px; height: 36px; border: 0; border-radius: 50%; cursor: pointer;
+      display: grid; place-items: center; color: white; background: var(--accent);
+      transition: transform var(--fast) cubic-bezier(.2,.8,.2,1), background var(--effects) ease;
+    }
+    .fab.stop { background: var(--stop); color: #111; }
+    .fab:active { transform: scale(.97); }
+    .log { margin-top: 18px; font-size: 13px; color: var(--muted); min-height: 3.2em; }
+    body.reduced .fab, body.reduced .bubble { transition: none; }
+    body.reduced .fab:active { transform: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>对话主界面动效预览</h1>
+    <p>SpatialFast 180ms、按压 0.97×。发送后 220ms 内连点会被吞掉，避免第二次点击落到停止按钮上。打开「减少动态效果」后改为瞬切。</p>
+    <div class="toolbar">
+      <button class="ctrl" id="toggleMotion" type="button">减少动态效果：关</button>
+      <button class="ctrl" id="replay" type="button">重置</button>
+    </div>
+    <div class="phone">
+      <div class="bubble" id="bubble">点发送后，这里会模拟一条刚发出的消息。</div>
+      <div class="composer">
+        <input id="draft" value="帮我看一下这段日志" />
+        <button class="fab" id="action" type="button" aria-label="发送">↑</button>
+      </div>
+      <div class="log" id="log">尚未发送。</div>
+    </div>
+  </main>
+  <script>
+    const action = document.getElementById('action');
+    const draft = document.getElementById('draft');
+    const log = document.getElementById('log');
+    const bubble = document.getElementById('bubble');
+    const toggle = document.getElementById('toggleMotion');
+    let running = false;
+    let guardUntil = 0;
+    let sends = 0;
+    let stops = 0;
+    let reduced = false;
+
+    function render() {
+      action.classList.toggle('stop', running);
+      action.textContent = running ? '■' : '↑';
+      action.setAttribute('aria-label', running ? '停止' : '发送');
+    }
+
+    action.addEventListener('click', () => {
+      const now = performance.now();
+      if (now < guardUntil) {
+        log.textContent = `连点被吞掉。发送 ${sends} 次，停止 ${stops} 次。`;
+        return;
+      }
+      if (!running) {
+        if (!draft.value.trim()) return;
+        sends += 1;
+        running = true;
+        guardUntil = now + 220;
+        bubble.style.transform = reduced ? 'none' : 'translateY(4px)';
+        bubble.style.opacity = reduced ? '1' : '0.4';
+        requestAnimationFrame(() => {
+          bubble.style.transform = 'none';
+          bubble.style.opacity = '1';
+        });
+        bubble.textContent = draft.value.trim();
+        draft.value = '';
+        log.textContent = `已发送 ${sends} 次。220ms 内再点不会触发停止。`;
+      } else {
+        stops += 1;
+        running = false;
+        log.textContent = `已停止 ${stops} 次。发送累计 ${sends} 次。`;
+      }
+      render();
+    });
+
+    toggle.addEventListener('click', () => {
+      reduced = !reduced;
+      document.body.classList.toggle('reduced', reduced);
+      toggle.textContent = reduced ? '减少动态效果：开' : '减少动态效果：关';
+    });
+
+    document.getElementById('replay').addEventListener('click', () => {
+      running = false;
+      guardUntil = 0;
+      sends = 0;
+      stops = 0;
+      draft.value = '帮我看一下这段日志';
+      bubble.textContent = '点发送后，这里会模拟一条刚发出的消息。';
+      log.textContent = '尚未发送。';
+      render();
+    });
+  </script>
+</body>
+</html>

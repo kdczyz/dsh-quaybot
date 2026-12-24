@@ -3658,19 +3658,20 @@ private fun FieldEditDialog(
 
 private object AvatarImageCache {
     private val cache = LruCache<String, ImageBitmap>(16)
-    private val http = okhttp3.OkHttpClient()
+    private val http = com.dsh.remote.net.QuayHttpPool.isolated()
 
     suspend fun load(url: String): ImageBitmap? {
         cache.get(url)?.let { return it }
+        if (!com.dsh.remote.net.QuayHttpPool.isAllowedHttpUrl(url)) return null
         return withContext(Dispatchers.IO) {
             runCatching {
-                val req = okhttp3.Request.Builder().url(url).build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val bytes = resp.body?.bytes() ?: return@use null
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
-                    bmp.asImageBitmap().also { cache.put(url, it) }
-                }
+                val bytes = com.dsh.remote.net.QuayHttpPool.fetchBytes(
+                    client = http,
+                    url = url,
+                    maxBytes = com.dsh.remote.net.QuayHttpPool.AVATAR_MAX_BYTES,
+                ) ?: return@runCatching null
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+                bmp.asImageBitmap().also { cache.put(url, it) }
             }.getOrNull()
         }
     }

@@ -57,6 +57,8 @@ import com.dsh.remote.ui.screens.chat.HostScreenPipController
 import com.dsh.remote.ui.screens.chat.LaunchSplash
 import com.dsh.remote.ui.screens.chat.LocalFullscreenOverlayController
 import com.dsh.remote.ui.screens.chat.ThinkingEffectPrefs
+import com.dsh.remote.ui.motion.LocalQuayMotion
+import com.dsh.remote.ui.motion.rememberQuayMotion
 import com.dsh.remote.ui.screens.feedback.ShakeFeedbackHost
 
 /** 空点击反馈：不绘制任何按压效果，用于全局取消灰色涟漪。 */
@@ -205,9 +207,11 @@ class MainActivity : ComponentActivity() {
                 // 全局取消灰色点击涟漪反馈：切换主机、按钮、列表等所有可点击组件统一无 ripple。
                 // 同时提供根级全屏浮层宿主，让 BOT 虚拟屏全屏直接渲染在 Activity 的 edge-to-edge
                 // 物理全屏窗口上，横竖屏均以纯黑边 100% 铺满整个屏幕。
+                val quayMotion = rememberQuayMotion()
                 CompositionLocalProvider(
                     LocalIndication provides NoRippleIndication,
                     LocalFullscreenOverlayController provides fullscreenOverlayController,
+                    LocalQuayMotion provides quayMotion,
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Surface(modifier = Modifier.fillMaxSize()) {

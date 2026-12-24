@@ -116,10 +116,11 @@ internal object VaultFaviconStore {
     private val cache = ConcurrentHashMap<String, Bitmap>()
     private val failed: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val client by lazy {
-        okhttp3.OkHttpClient.Builder()
-            .connectTimeout(java.time.Duration.ofSeconds(2))
-            .readTimeout(java.time.Duration.ofSeconds(3))
-            .build()
+        com.dsh.remote.net.QuayHttpPool.isolated(
+            connectTimeoutSec = 2,
+            readTimeoutSec = 3,
+            callTimeoutSec = 5,
+        )
     }
 
     fun bitmap(host: String): Bitmap? = cache[host]
@@ -135,16 +136,13 @@ internal object VaultFaviconStore {
         )
         for (url in urls) {
             val decoded = runCatching {
-                val request = okhttp3.Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "QuayBot")
-                    .build()
-                client.newCall(request).execute().use { res ->
-                    if (!res.isSuccessful) return@runCatching null
-                    val bytes = res.body?.bytes() ?: return@runCatching null
-                    if (bytes.size > 256 * 1024) return@runCatching null
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                }
+                val bytes = com.dsh.remote.net.QuayHttpPool.fetchBytes(
+                    client = client,
+                    url = url,
+                    maxBytes = com.dsh.remote.net.QuayHttpPool.FAVICON_MAX_BYTES,
+                    userAgent = "QuayBot",
+                ) ?: return@runCatching null
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             }.getOrNull()
             if (decoded != null && decoded.width > 0) {
                 cache[host] = decoded

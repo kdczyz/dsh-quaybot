@@ -1,6 +1,7 @@
 package com.dsh.remote.ui.screens.chat
 
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -10,6 +11,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -85,6 +87,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -150,6 +153,9 @@ import androidx.compose.ui.window.PopupProperties
 import com.dsh.remote.gateway.DshCards
 import com.dsh.remote.gateway.DshDeliverables
 import com.dsh.remote.gateway.LiveSession
+import com.dsh.remote.ui.motion.LocalQuayMotion
+import com.dsh.remote.ui.motion.composerActionAllowed
+import com.dsh.remote.ui.motion.composerGuardUntil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -223,16 +229,17 @@ private fun Modifier.capsulePress(
     interactionSource: MutableInteractionSource,
     scaleDown: Float = 0.985f,
 ): Modifier {
+    val motion = LocalQuayMotion.current
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) scaleDown else 1f,
-        animationSpec = spring(dampingRatio = 0.58f, stiffness = 540f),
+        targetValue = motion.pressScaleOrRest(pressed, scaleDown),
+        animationSpec = if (motion.reducedMotion) snap() else spring(dampingRatio = 0.58f, stiffness = 540f),
         label = "capsule-press",
     )
     return this.graphicsLayer {
         scaleX = scale
         scaleY = scale
-        alpha = if (pressed) 0.92f else 1f
+        alpha = if (pressed && !motion.reducedMotion) 0.92f else 1f
         transformOrigin = TransformOrigin.Center
     }
 }
@@ -1513,10 +1520,16 @@ private fun ComposerIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    interactionSource: MutableInteractionSource? = null,
     content: @Composable () -> Unit,
 ) {
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-        IconButton(onClick = onClick, modifier = modifier, enabled = enabled) { content() }
+        IconButton(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            interactionSource = interactionSource,
+        ) { content() }
     }
 }
 
@@ -1585,6 +1598,24 @@ internal fun ReplicaInputBar(
     var sendMenuExpanded by remember { mutableStateOf(false) }
     // 收起动画播放期间保持弹层挂载，动画结束后再卸载。
     var sendMenuMounted by remember { mutableStateOf(false) }
+    val motion = LocalQuayMotion.current
+    var sendGuardUntilMs by remember { mutableLongStateOf(0L) }
+    fun armSendGuard() {
+        sendGuardUntilMs = composerGuardUntil(SystemClock.uptimeMillis(), motion.sendGuardMs)
+    }
+    fun guardedSend(text: String, modeOverride: String?) {
+        armSendGuard()
+        onSendWithMode(text, modeOverride)
+    }
+    fun guardedFork(text: String) {
+        armSendGuard()
+        onSendFork(text)
+    }
+    fun guardedCancel() {
+        // 发送后按钮会立刻切成停止；短窗内吞掉落在停止键上的第二次点击。
+        if (!composerActionAllowed(SystemClock.uptimeMillis(), sendGuardUntilMs)) return
+        onCancel()
+    }
     if (tfv.text != input) {
         tfv = TextFieldValue(input, TextRange(input.length))
     }
@@ -1926,7 +1957,7 @@ internal fun ReplicaInputBar(
                             keyboardActions = KeyboardActions(
                                 onSend = {
                                     if (canSend) {
-                                        onSendWithMode(input.trim(), if (isRunning) promptMode else null)
+                                        guardedSend(input.trim(), if (isRunning) promptMode else null)
                                     }
                                 },
                             ),
@@ -2042,7 +2073,7 @@ internal fun ReplicaInputBar(
                     when (resolveComposerSecondarySlot(isRunning = isRunning, expanded = expanded, runningWithDraft = runningWithDraft)) {
                         ComposerSecondarySlot.STOP -> {
                             StopButton(
-                                onCancel = onCancel,
+                                onCancel = { guardedCancel() },
                                 isLight = isLight,
                                 modifier = Modifier
                                     .align(if (expanded) Alignment.BottomEnd else Alignment.CenterEnd)
@@ -2086,7 +2117,7 @@ internal fun ReplicaInputBar(
                     when {
                         (!expanded && isRunning) || runningEmpty -> {
                             StopButton(
-                                onCancel = onCancel,
+                                onCancel = { guardedCancel() },
                                 isLight = isLight,
                                 modifier = Modifier
                                     .align(if (expanded) Alignment.BottomEnd else Alignment.CenterEnd)
@@ -2121,7 +2152,7 @@ internal fun ReplicaInputBar(
                         }
                         else -> {
                             ComposerIconButton(
-                                onClick = { if (canSend && expanded) onSendWithMode(input.trim(), null) },
+                                onClick = { if (canSend && expanded) guardedSend(input.trim(), null) },
                                 enabled = canSend && expanded,
                                 modifier = Modifier
                                     .align(if (expanded) Alignment.BottomEnd else Alignment.CenterEnd)
@@ -2189,17 +2220,17 @@ internal fun ReplicaInputBar(
                                 onSteer = {
                                     sendMenuExpanded = false
                                     collapseKeyboard()
-                                    onSendWithMode(input.trim(), "steer")
+                                    guardedSend(input.trim(), "steer")
                                 },
                                 onQueue = {
                                     sendMenuExpanded = false
                                     collapseKeyboard()
-                                    onSendWithMode(input.trim(), "queue")
+                                    guardedSend(input.trim(), "queue")
                                 },
                                 onFork = {
                                     sendMenuExpanded = false
                                     collapseKeyboard()
-                                    onSendFork(input.trim())
+                                    guardedFork(input.trim())
                                 },
                                 onStop = {
                                     sendMenuExpanded = false
@@ -2373,12 +2404,15 @@ private fun StopButton(
 ) {
     val bg = if (isLight) Color(0xFF1F2329) else Color(0xFFECEEF4)
     val tint = if (isLight) Color.White else BgBlack
+    val stopInteraction = remember { MutableInteractionSource() }
     ComposerIconButton(
         onClick = onCancel,
+        interactionSource = stopInteraction,
         modifier = modifier
             .size(ComposerCircleButtonSize)
             .clip(CircleShape)
-            .background(bg),
+            .background(bg)
+            .capsulePress(stopInteraction, scaleDown = 0.92f),
     ) {
         Icon(Icons.Filled.Stop, contentDescription = "停止", tint = tint, modifier = Modifier.size(18.dp))
     }
