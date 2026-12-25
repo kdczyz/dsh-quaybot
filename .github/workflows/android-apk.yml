@@ -89,7 +89,7 @@ jobs:
           CERTS="$("$APKSIGNER" verify --print-certs "$RELEASE_APK")"
           echo "$CERTS"
           if [ -n "$HAS_KEYSTORE" ] || [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            ACTUAL_SHA="$(printf '%s\n' "$CERTS" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2)}' | head -n 1)"
+            ACTUAL_SHA="$(printf '%s\n' "$CERTS" | awk '/certificate SHA-256 digest:/ {sub(/\r$/, ""); print tolower($NF); exit}')"
             if [ "$ACTUAL_SHA" != "$UNIFIED_CERT_SHA256" ]; then
               echo "::error::Signing cert SHA-256 mismatch! Expected $UNIFIED_CERT_SHA256, got $ACTUAL_SHA"
               exit 1
