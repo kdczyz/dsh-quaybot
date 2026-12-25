@@ -387,6 +387,7 @@ internal fun GatewayDisconnectedHero(
     actionLabel: String? = null,
     isError: Boolean = false,
     busy: Boolean = false,
+    brand: AgentBrand = AgentBrand.DSH,
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -411,7 +412,7 @@ internal fun GatewayDisconnectedHero(
                 busy = busy,
                 isError = isError,
                 customIconRes = if (!busy && !isError && actionLabel != null) R.drawable.ic_sb_devices else null,
-                brand = AgentBrand.DSH,
+                brand = brand,
             )
             Spacer(Modifier.height(16.dp))
             Text(

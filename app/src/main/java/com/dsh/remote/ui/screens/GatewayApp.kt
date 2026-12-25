@@ -64,6 +64,7 @@ import com.dsh.remote.quayremote.QuayRemoteModels
 import com.dsh.remote.ui.GatewayViewModel
 import com.dsh.remote.ui.screens.antigravity.AntigravityChatScreen
 import com.dsh.remote.ui.screens.codex.CodexChatScreen
+import com.dsh.remote.ui.screens.hermes.HermesChatScreen
 import com.dsh.remote.ui.screens.chat.BgBlack
 import com.dsh.remote.ui.screens.chat.BorderLight
 import com.dsh.remote.ui.screens.chat.BotAvatarPrefs
@@ -148,6 +149,7 @@ fun GatewayApp(
     val startupReady = vm.activeLive != null ||
         vm.activeCodexEntry != null ||
         vm.activeAntigravityEntry != null ||
+        vm.activeHermesEntry != null ||
         vm.registry.entries.isEmpty() ||
         vm.connectionBannerError
     LaunchedEffect(startupReady, startupSignal) {
@@ -158,6 +160,7 @@ fun GatewayApp(
     var showAddSsh by remember { mutableStateOf(false) }
     var showAddCodex by remember { mutableStateOf(false) }
     var showAddAntigravity by remember { mutableStateOf(false) }
+    var showAddHermes by remember { mutableStateOf(false) }
     var showAddGateway by remember { mutableStateOf(false) }
     // 「添加主机」先行二级菜单：SSH 链接 / QuayRemote / 本机 DSH
     var showAddHostMenu by remember { mutableStateOf(false) }
@@ -338,6 +341,7 @@ fun GatewayApp(
             ConnectionKind.GATEWAY -> EditGatewayDialog(vm, e) { editingEntry = null }
             ConnectionKind.CODEX -> EditCodexDialog(vm, e) { editingEntry = null }
             ConnectionKind.ANTIGRAVITY -> EditAntigravityDialog(vm, e, onOpenKeyManager = { showKeyManager = true }) { editingEntry = null }
+            ConnectionKind.HERMES -> EditHermesDialog(vm, e, onOpenKeyManager = { showKeyManager = true }) { editingEntry = null }
         }
         return
     }
@@ -347,6 +351,7 @@ fun GatewayApp(
     if (showAddSsh) AddDeviceDialog(vm, initialKind = ConnectionKind.SSH, onOpenKeyManager = { showKeyManager = true }) { showAddSsh = false }
     if (showAddCodex) AddDeviceDialog(vm, initialKind = ConnectionKind.CODEX, onOpenKeyManager = { showKeyManager = true }) { showAddCodex = false }
     if (showAddAntigravity) AntigravityDeviceDialog(vm, editing = null, onOpenKeyManager = { showKeyManager = true }) { showAddAntigravity = false }
+    if (showAddHermes) HermesDeviceDialog(vm, editing = null, onOpenKeyManager = { showKeyManager = true }) { showAddHermes = false }
     if (showAddGateway) AddDeviceDialog(vm, initialKind = ConnectionKind.GATEWAY, onOpenKeyManager = { showKeyManager = true }) { showAddGateway = false }
     if (showAddHostMenu) {
         AddHostMenu(
@@ -361,6 +366,10 @@ fun GatewayApp(
             onAntigravity = {
                 showAddHostMenu = false
                 showAddAntigravity = true
+            },
+            onHermes = {
+                showAddHostMenu = false
+                showAddHermes = true
             },
             onGateway = {
                 showAddHostMenu = false
@@ -508,6 +517,19 @@ fun GatewayApp(
             onAddHost = { showAddHostMenu = true },
             onEditHost = { target -> editingEntry = target },
             onTestHost = { target -> vm.runTest(target) },
+            onDisconnect = { vm.disconnectAndReturn() },
+        )
+        return
+    }
+
+    val activeHermes = vm.activeHermesEntry
+    if (activeHermes != null) {
+        HermesChatScreen(
+            entry = activeHermes,
+            hosts = vm.registry.entries,
+            onSwitchHost = { target -> vm.switchHost(target) },
+            onAddHost = { showAddHostMenu = true },
+            onEditHost = { target -> editingEntry = target },
             onDisconnect = { vm.disconnectAndReturn() },
         )
         return
@@ -773,6 +795,11 @@ fun GatewayApp(
                             "${e.accountHostId.ifBlank { e.url }} · Antigravity 网关"
                         } else {
                             "${e.sshHost} · Antigravity"
+                        }
+                        ConnectionKind.HERMES -> if (e.hermesMode == "ssh") {
+                            "${e.sshHost} · Hermes"
+                        } else {
+                            "${e.hermesGatewayUrl} · Hermes"
                         }
                         ConnectionKind.LOCAL -> if (e.localDshPort > 0) "127.0.0.1:${e.localDshPort} · 本机自托管" else "本机自托管 DSH"
                         ConnectionKind.GATEWAY -> e.url
@@ -1796,6 +1823,11 @@ fun GatewayApp(
                     } else {
                         "${e.sshHost} · Antigravity"
                     }
+                    ConnectionKind.HERMES -> if (e.hermesMode == "ssh") {
+                        "${e.sshHost} · Hermes"
+                    } else {
+                        "${e.hermesGatewayUrl} · Hermes"
+                    }
                     ConnectionKind.LOCAL -> if (e.localDshPort > 0) "127.0.0.1:${e.localDshPort} · 本机自托管" else "本机自托管 DSH"
                     ConnectionKind.GATEWAY -> e.url
                 },
@@ -2250,6 +2282,7 @@ private fun AddDeviceDialog(
 
     val canSubmit = when (mode) {
         ConnectionKind.SSH -> composedSshHost.isNotBlank() && (sshHost.isNotBlank() || sshUser.contains('@'))
+        ConnectionKind.HERMES -> false
         ConnectionKind.CODEX -> if (codexUseGateway) {
             codexAccountHostId.isNotBlank() ||
                 (normalizeGatewayUrlAndToken(codexGatewayUrl).first.isNotBlank() &&
@@ -3915,6 +3948,334 @@ private fun AgentGatewayConfigSection(
             }
         }
     }
+}
+
+/** 添加 / 编辑 Hermes Agent 连接：网关直连（Dashboard URL）或 SSH 隧道到远端 Dashboard。 */
+@Composable
+private fun HermesDeviceDialog(
+    vm: GatewayViewModel,
+    editing: GatewayEntry?,
+    onOpenKeyManager: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val (initUser, initHost, initPort) = remember(editing?.id) {
+        parseSshHostParts(editing?.sshHost.orEmpty())
+    }
+    var mode by remember(editing?.id) {
+        mutableStateOf(if (editing?.hermesMode == "ssh") "ssh" else "gateway")
+    }
+    var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
+    var gatewayUrl by remember(editing?.id) { mutableStateOf(editing?.hermesGatewayUrl.orEmpty()) }
+    var hermesUser by remember(editing?.id) { mutableStateOf(editing?.hermesUsername.orEmpty()) }
+    var hermesPassword by remember(editing?.id) { mutableStateOf(editing?.hermesPassword.orEmpty()) }
+    var showHermesPassword by remember { mutableStateOf(false) }
+
+    var sshUser by remember(editing?.id) { mutableStateOf(initUser) }
+    var sshHost by remember(editing?.id) { mutableStateOf(initHost) }
+    var sshPort by remember(editing?.id) { mutableStateOf(initPort) }
+    var useKeyAuth by remember(editing?.id) {
+        mutableStateOf((editing?.keyName?.isNotBlank() == true) && editing?.password?.isBlank() == true)
+    }
+    var sshPassword by remember(editing?.id) { mutableStateOf(editing?.password.orEmpty()) }
+    var showSshPassword by remember { mutableStateOf(false) }
+    var selectedKey by remember(editing?.id) { mutableStateOf(editing?.keyName.orEmpty()) }
+    var dashboardHost by remember(editing?.id) {
+        mutableStateOf(editing?.hermesDashboardHost?.takeIf { it.isNotBlank() } ?: "127.0.0.1")
+    }
+    var dashboardPort by remember(editing?.id) {
+        mutableStateOf((editing?.hermesDashboardPort?.takeIf { it > 0 } ?: 9119).toString())
+    }
+    val keys = remember(useKeyAuth) { vm.listSshKeys() }
+    val inputColors = themedInputColors()
+    val fieldShape = RoundedCornerShape(14.dp)
+    val composedSshHost = remember(sshUser, sshHost, sshPort) { buildSshHost(sshUser, sshHost, sshPort) }
+    val canSubmit = if (mode == "gateway") {
+        gatewayUrl.isNotBlank() && hermesUser.isNotBlank() && hermesPassword.isNotBlank()
+    } else {
+        composedSshHost.isNotBlank() && hermesUser.isNotBlank() && hermesPassword.isNotBlank()
+    }
+
+    StyledDeviceDialogCard(
+        title = if (editing == null) "添加 Hermes 实例" else "编辑 Hermes 实例",
+        subtitle = "网关直连或 SSH 隧道连接 Hermes Dashboard，复用统一聊天与工作轨迹",
+        onDismiss = onDismiss,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = ChipBg,
+            border = BorderStroke(1.dp, BorderLight),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                ModeTabButton(mode == "gateway", "网关连接", Icons.Filled.Public, Modifier.weight(1f)) { mode = "gateway" }
+                ModeTabButton(mode == "ssh", "SSH 连接", Icons.Filled.Computer, Modifier.weight(1f)) { mode = "ssh" }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        if (mode == "gateway") {
+            OutlinedTextField(
+                value = gatewayUrl,
+                onValueChange = { gatewayUrl = it },
+                label = { Text("Dashboard 地址") },
+                placeholder = { Text("http://host:9119 或 https://hermes.example.com") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = inputColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = sshHost,
+                    onValueChange = { raw ->
+                        if (raw.contains('@')) {
+                            val (u, h, p) = parseSshHostParts(raw)
+                            sshUser = u
+                            if (h.isNotBlank()) sshHost = h
+                            if (p.isNotBlank()) sshPort = p
+                        } else sshHost = raw
+                    },
+                    label = { Text("SSH host") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = inputColors,
+                    modifier = Modifier.weight(1.4f),
+                )
+                OutlinedTextField(
+                    value = sshPort,
+                    onValueChange = { sshPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text("SSH port") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = inputColors,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(0.75f),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = sshUser,
+                onValueChange = { sshUser = it },
+                label = { Text("SSH username") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = inputColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ChipBg,
+                border = BorderStroke(1.dp, BorderLight),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ModeTabButton(!useKeyAuth, "密码认证", Icons.Filled.Lock, Modifier.weight(1f)) { useKeyAuth = false }
+                    ModeTabButton(useKeyAuth, "密钥认证", Icons.Filled.Key, Modifier.weight(1f)) { useKeyAuth = true }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            if (!useKeyAuth) {
+                OutlinedTextField(
+                    value = sshPassword,
+                    onValueChange = { sshPassword = it },
+                    label = { Text("SSH password") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = inputColors,
+                    visualTransformation = if (showSshPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showSshPassword = !showSshPassword }) {
+                            Icon(
+                                imageVector = if (showSshPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = null,
+                                tint = TextGray,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ChipBg,
+                    border = BorderStroke(1.dp, BorderLight),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (keys.isEmpty()) "暂无已导入私钥" else "选择私钥（留空自动匹配）",
+                                fontSize = 12.sp,
+                                color = TextGray,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onOpenKeyManager) {
+                                Text("密钥管理器", fontSize = 12.sp, color = LinkBlue)
+                            }
+                        }
+                        keys.forEach { k ->
+                            val isSel = selectedKey == k
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSel) LinkBlue.copy(alpha = 0.14f) else SurfaceWhite,
+                                border = BorderStroke(1.dp, if (isSel) LinkBlue else BorderLight),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { selectedKey = if (isSel) "" else k },
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                    Text(k, fontSize = 13.sp, color = if (isSel) LinkBlue else TextWhite, modifier = Modifier.weight(1f))
+                                    if (isSel) Icon(Icons.Filled.Check, contentDescription = null, tint = LinkBlue, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = dashboardHost,
+                    onValueChange = { dashboardHost = it },
+                    label = { Text("Dashboard host") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = inputColors,
+                    modifier = Modifier.weight(1.3f),
+                )
+                OutlinedTextField(
+                    value = dashboardPort,
+                    onValueChange = { dashboardPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text("Dashboard port") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = inputColors,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text("Sign In", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextWhite)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = hermesUser,
+            onValueChange = { hermesUser = it },
+            label = { Text("Dashboard 用户名") },
+            singleLine = true,
+            shape = fieldShape,
+            colors = inputColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = hermesPassword,
+            onValueChange = { hermesPassword = it },
+            label = { Text("Dashboard 密码") },
+            singleLine = true,
+            shape = fieldShape,
+            colors = inputColors,
+            visualTransformation = if (showHermesPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showHermesPassword = !showHermesPassword }) {
+                    Icon(
+                        imageVector = if (showHermesPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = null,
+                        tint = TextGray,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("实例名称（可选）") },
+            placeholder = { Text("Home, Studio…") },
+            singleLine = true,
+            shape = fieldShape,
+            colors = inputColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            if (editing != null) {
+                TextButton(onClick = { vm.delete(editing.id); onDismiss() }) {
+                    Text("删除", color = Color(0xFFDC2626), fontSize = 14.sp)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, BorderLight)) {
+                Text("取消", color = TextGray)
+            }
+            Button(
+                enabled = canSubmit,
+                onClick = {
+                    val sshPwd = if (!useKeyAuth) sshPassword else ""
+                    val key = if (useKeyAuth) selectedKey else ""
+                    if (editing == null) {
+                        val hadActive = vm.activeLive != null || vm.activeCodexEntry != null ||
+                            vm.activeAntigravityEntry != null || vm.activeHermesEntry != null
+                        val added = vm.addHermes(
+                            name = name,
+                            mode = mode,
+                            gatewayUrl = gatewayUrl,
+                            sshHost = composedSshHost,
+                            password = sshPwd,
+                            keyName = key,
+                            dashboardHost = dashboardHost,
+                            dashboardPort = dashboardPort.toIntOrNull() ?: 9119,
+                            hermesUsername = hermesUser,
+                            hermesPassword = hermesPassword,
+                        )
+                        onDismiss()
+                        val currentId = vm.activeLive?.entryId ?: vm.activeCodexEntry?.id
+                            ?: vm.activeAntigravityEntry?.id ?: vm.activeHermesEntry?.id
+                        if (hadActive && currentId != added.id) vm.switchHost(added)
+                    } else {
+                        vm.updateLive(
+                            editing.copy(
+                                name = name.trim().ifBlank {
+                                    if (mode == "ssh") composedSshHost else gatewayUrl.trim()
+                                },
+                                hermesMode = mode,
+                                hermesGatewayUrl = gatewayUrl.trim(),
+                                sshHost = if (mode == "ssh") composedSshHost else "",
+                                password = sshPwd,
+                                keyName = key,
+                                hermesDashboardHost = dashboardHost.trim().ifBlank { "127.0.0.1" },
+                                hermesDashboardPort = dashboardPort.toIntOrNull() ?: 9119,
+                                hermesUsername = hermesUser.trim(),
+                                hermesPassword = hermesPassword,
+                            ),
+                        )
+                        onDismiss()
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = LinkBlue),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(if (editing == null) "连接" else "保存并重连", color = Color.White)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditHermesDialog(
+    vm: GatewayViewModel,
+    entry: GatewayEntry,
+    onOpenKeyManager: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    HermesDeviceDialog(vm, editing = entry, onOpenKeyManager = onOpenKeyManager, onDismiss = onDismiss)
 }
 
 @Composable

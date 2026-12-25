@@ -37,7 +37,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.remote.ui.screens.chat.BorderLight
+import com.dsh.remote.ui.screens.chat.AgentBrand
+import com.dsh.remote.ui.screens.chat.AgentBrandMark
 import com.dsh.remote.ui.screens.chat.ChipBg
+import com.dsh.remote.ui.screens.chat.DshTheme
 import com.dsh.remote.ui.screens.chat.LinkBlue
 import com.dsh.remote.ui.screens.chat.SurfaceWhite
 import com.dsh.remote.ui.screens.chat.TextGray
@@ -56,6 +59,7 @@ fun AddHostMenu(
     onLocalDsh: () -> Unit = {},
     onCodex: () -> Unit = {},
     onAntigravity: () -> Unit = {},
+    onHermes: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -121,6 +125,7 @@ fun AddHostMenu(
                 title = "Codex 桌面远程（SSH）",
                 subtitle = "复刻官方桌面协议挂载共享守护进程，实时同步会话与审批",
                 onClick = onCodex,
+                brand = AgentBrand.CODEX,
             )
             Spacer(Modifier.height(8.dp))
             AddHostMenuItem(
@@ -128,6 +133,15 @@ fun AddHostMenu(
                 title = "Antigravity 桌面远程（SSH）",
                 subtitle = "直连远端桌面 language_server（ConnectRPC），实时同步与完整会话管理",
                 onClick = onAntigravity,
+                brand = AgentBrand.ANTIGRAVITY,
+            )
+            Spacer(Modifier.height(8.dp))
+            AddHostMenuItem(
+                icon = Icons.Filled.Cloud,
+                title = "Hermes Agent",
+                subtitle = "网关直连或 SSH 隧道连接 Hermes Dashboard，复用统一聊天页",
+                onClick = onHermes,
+                brand = AgentBrand.HERMES,
             )
             Spacer(Modifier.height(8.dp))
             AddHostMenuItem(
@@ -149,6 +163,7 @@ fun AddHostMenu(
                 title = "本机 DSH",
                 subtitle = "在手机本机一键部署并自托管 DSH，自动检测并绑定连接",
                 onClick = onLocalDsh,
+                brand = AgentBrand.DSH,
             )
         }
     }
@@ -161,6 +176,7 @@ private fun AddHostMenuItem(
     subtitle: String,
     onClick: () -> Unit,
     highlight: Boolean = false,
+    brand: AgentBrand? = null,
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -182,7 +198,15 @@ private fun AddHostMenuItem(
                     .clip(CircleShape)
                     .background(if (highlight) LinkBlue.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.06f)),
             ) {
-                Icon(icon, contentDescription = null, tint = LinkBlue, modifier = Modifier.size(19.dp))
+                if (brand != null) {
+                    AgentBrandMark(
+                        brand = brand,
+                        light = DshTheme.isLight,
+                        size = 20.dp,
+                    )
+                } else {
+                    Icon(icon, contentDescription = null, tint = LinkBlue, modifier = Modifier.size(19.dp))
+                }
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {

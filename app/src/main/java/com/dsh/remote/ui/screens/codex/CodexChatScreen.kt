@@ -1208,6 +1208,7 @@ internal fun buildCodexFolders(
 }
 
 private fun codexHostSubtitle(entry: GatewayEntry): String = when (entry.kind) {
+    ConnectionKind.HERMES -> "${entry.hermesGatewayUrl.ifBlank { entry.sshHost }} · Hermes"
     ConnectionKind.CODEX -> if (entry.isGatewayRemoteTransport()) {
         "${entry.accountHostId.ifBlank { entry.url }} · Codex 网关"
     } else {

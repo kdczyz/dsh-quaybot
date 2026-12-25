@@ -1219,6 +1219,10 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     var activeAntigravityController by mutableStateOf<AntigravityChatController?>(null)
         private set
 
+    /** 当前选中的 Hermes 远程主机（与 activeLive / Codex / Antigravity 互斥）。 */
+    var activeHermesEntry by mutableStateOf<GatewayEntry?>(null)
+        private set
+
     private val remoteSnapshotCache by lazy { RemoteHostSnapshotCache(getApplication()) }
     @Volatile private var latestRemoteAgentSnapshot: RemoteAgentLiveSnapshot? = null
 
@@ -1334,7 +1338,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             adopt = adopt,
         )
         upsert(entry)
-        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
         return entry
     }
 
@@ -1410,7 +1414,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             allowInsecureTls = if (isGw) allowInsecureTls else false,
         )
         upsert(entry)
-        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) {
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null) {
             openCodex(entry)
         }
         return entry
@@ -1460,7 +1464,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             allowInsecureTls = if (isGw) allowInsecureTls else false,
         )
         upsert(entry)
-        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) {
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null) {
             openAntigravity(entry)
         }
         return entry
@@ -1485,7 +1489,49 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             e2ePsk = extractedPsk,
         )
         upsert(entry)
-        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
+        return entry
+    }
+
+    /** 添加 Hermes Agent 远程主机（网关直连 / SSH 隧道到远端 Dashboard）。 */
+    fun addHermes(
+        name: String,
+        mode: String,
+        gatewayUrl: String = "",
+        sshHost: String = "",
+        password: String = "",
+        keyName: String = "",
+        dashboardHost: String = "127.0.0.1",
+        dashboardPort: Int = 9119,
+        hermesUsername: String = "",
+        hermesPassword: String = "",
+    ): GatewayEntry {
+        val cleanMode = if (mode.equals("ssh", ignoreCase = true)) "ssh" else "gateway"
+        val rawUrl = gatewayUrl.trim()
+        val normalizedUrl = if (cleanMode == "gateway" && rawUrl.isNotBlank()) {
+            (if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) rawUrl else "http://$rawUrl")
+                .trimEnd('/')
+        } else ""
+        val entry = GatewayEntry(
+            id = UUID.randomUUID().toString(),
+            kind = ConnectionKind.HERMES,
+            name = name.trim().ifBlank {
+                if (cleanMode == "ssh") sshHost.trim() else normalizedUrl.ifBlank { "Hermes" }
+            },
+            hermesMode = cleanMode,
+            hermesGatewayUrl = normalizedUrl,
+            sshHost = if (cleanMode == "ssh") sshHost.trim() else "",
+            password = if (cleanMode == "ssh") password else "",
+            keyName = if (cleanMode == "ssh") keyName else "",
+            hermesDashboardHost = dashboardHost.trim().ifBlank { "127.0.0.1" },
+            hermesDashboardPort = dashboardPort.takeIf { it in 1..65535 } ?: 9119,
+            hermesUsername = hermesUsername.trim(),
+            hermesPassword = hermesPassword,
+        )
+        upsert(entry)
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null) {
+            openHermes(entry)
+        }
         return entry
     }
 
@@ -1507,7 +1553,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             accountHostId = accountHostId.trim(),
         )
         upsert(entry)
-        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) {
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null) {
             connectAndChat(entry, freshSession = startupSessionMode == "new", accountTicket = ticket)
         } else {
             switchHost(entry, accountTicket = ticket)
@@ -1557,7 +1603,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         upsert(entry)
-        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) {
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null) {
             connectAndChat(entry, freshSession = startupSessionMode == "new")
         } else if (activeLive?.entryId == entry.id) {
             closeActiveOnly()
@@ -1650,6 +1696,12 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                     sshHost = sshHost,
                 )
             }
+            ConnectionKind.HERMES -> GatewayEntry(
+                id = UUID.randomUUID().toString(),
+                kind = ConnectionKind.HERMES,
+                name = name.trim().ifBlank { "Hermes" },
+                hermesGatewayUrl = raw,
+            )
             ConnectionKind.LOCAL -> GatewayEntry(
                 id = UUID.randomUUID().toString(),
                 kind = ConnectionKind.LOCAL,
@@ -1658,7 +1710,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         upsert(entry)
-        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null) connectAndChat(entry, freshSession = startupSessionMode == "new")
         return entry
     }
 
@@ -1698,6 +1750,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 ConnectionKind.LOCAL -> tester.testLocal(getApplication(), entry)
                 ConnectionKind.CODEX -> tester.testCodex(entry, ::createRemoteGatewaySessionProvider)
                 ConnectionKind.ANTIGRAVITY -> tester.testAntigravity(entry, ::createRemoteGatewaySessionProvider)
+                ConnectionKind.HERMES -> tester.testHermes(entry)
             }
             testReport = testReport + (entry.id to report)
             testing = null
@@ -1724,9 +1777,13 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             openAntigravity(entry)
             return
         }
+        if (entry.kind == ConnectionKind.HERMES) {
+            openHermes(entry)
+            return
+        }
         // 已连上就不重复连；但只有「已就绪」才算，正在连/连接卡死时允许重入
         if (activeLive != null) return
-        if (activeCodexEntry != null || activeAntigravityEntry != null) closeActiveOnly()
+        if (activeCodexEntry != null || activeAntigravityEntry != null || activeHermesEntry != null) closeActiveOnly()
         connectJob?.cancel()
         showConnectingBanner("正在连接中…")
         activeEntryName = entry.name
@@ -1758,6 +1815,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 when (entry.kind) {
                     ConnectionKind.CODEX -> return@launch
                     ConnectionKind.ANTIGRAVITY -> return@launch
+                    ConnectionKind.HERMES -> return@launch
                     ConnectionKind.SSH -> {
                         val connector = SshTunnelConnector(
                             sshHost = entry.sshHost,
@@ -2308,6 +2366,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                         when (entry.kind) {
                             ConnectionKind.CODEX -> false
                             ConnectionKind.ANTIGRAVITY -> false
+                            ConnectionKind.HERMES -> false
                             ConnectionKind.SSH -> {
                                 val connector = tunnel ?: return@refreshLink false
                                 val authorityBefore = connector.currentAuthority()
@@ -3564,6 +3623,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         activeCodexController = null
         activeAntigravityEntry = null
         activeAntigravityController = null
+        activeHermesEntry = null
         latestRemoteAgentSnapshot = null
         stopAgentPresetSync()
         cancelAllActiveDownloads()
@@ -3639,7 +3699,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             activeEntryName = entry.name
             return
         }
-        if (activeLive != null || activeCodexEntry != null || activeAntigravityEntry != null) closeActiveOnly()
+        if (activeLive != null || activeCodexEntry != null || activeAntigravityEntry != null || activeHermesEntry != null) closeActiveOnly()
         pendingAccountTicket = ""
         activeCodexEntry = entry
         activeEntryName = entry.name
@@ -3670,7 +3730,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             activeEntryName = entry.name
             return
         }
-        if (activeLive != null || activeCodexEntry != null || activeAntigravityEntry != null) closeActiveOnly()
+        if (activeLive != null || activeCodexEntry != null || activeAntigravityEntry != null || activeHermesEntry != null) closeActiveOnly()
         pendingAccountTicket = ""
         activeAntigravityEntry = entry
         activeEntryName = entry.name
@@ -3693,6 +3753,28 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         controller.connect(entry)
     }
 
+    /** 进入 Hermes 远程会话页（页面内控制器由 Composable 生命周期托管）。 */
+    fun openHermes(entry: GatewayEntry) {
+        if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry?.id == entry.id) {
+            activeHermesEntry = entry
+            _lastEntry = entry
+            activeEntryName = entry.name
+            return
+        }
+        if (activeLive != null || activeCodexEntry != null || activeAntigravityEntry != null || activeHermesEntry != null) closeActiveOnly()
+        pendingAccountTicket = ""
+        activeHermesEntry = entry
+        activeEntryName = entry.name
+        _lastEntry = entry
+        prefs.edit().putString("lastEntryId", entry.id).apply()
+        inChat = true
+        bannerDismissJob?.cancel()
+        connectionBannerText = null
+        connectionBannerBusy = false
+        connectionBannerSuccess = false
+        connectionBannerError = false
+    }
+
     /** 切换主机：不退回网关列表，直接重连目标主机并沿用启动会话策略。 */
     fun switchHost(entry: GatewayEntry, accountTicket: String = "") {
         if (entry.kind == ConnectionKind.CODEX) {
@@ -3709,6 +3791,14 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             queuedComposerInput = null
             sessionNavigationGeneration++
             openAntigravity(entry)
+            return
+        }
+        if (entry.kind == ConnectionKind.HERMES) {
+            pendingNewSessionRequest = null
+            pendingHistoricalSessionId = null
+            queuedComposerInput = null
+            sessionNavigationGeneration++
+            openHermes(entry)
             return
         }
         if (activeLive?.entryId == entry.id) return
@@ -3790,9 +3880,18 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        if (normalized.kind == ConnectionKind.HERMES) {
+            update(normalized)
+            if (activeHermesEntry?.id == normalized.id) {
+                _lastEntry = normalized
+                activeEntryName = normalized.name
+                activeHermesEntry = normalized
+            }
+            return
+        }
         update(normalized)
         if (activeLive?.entryId == normalized.id ||
-            (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null)
+            (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null)
         ) {
             closeActiveOnly()
             connectAndChat(normalized, freshSession = false)

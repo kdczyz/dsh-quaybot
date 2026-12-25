@@ -13,6 +13,7 @@ enum class ConnectionKind {
     @SerialName("local") LOCAL,
     @SerialName("codex") CODEX,
     @SerialName("antigravity") ANTIGRAVITY,
+    @SerialName("hermes") HERMES,
 }
 
 /**
@@ -85,6 +86,19 @@ data class GatewayEntry(
      * 自动升级为桌面版模式（`antigravity`），此后保留用户手动切换选择。
      */
     val antigravityDesktopMigrated: Boolean = true,
+    // --- Hermes Agent 远程连接字段 ---
+    /** Hermes 连接方式："gateway"（直连 Dashboard）或 "ssh"（SSH 隧道到远端 Dashboard） */
+    val hermesMode: String = "gateway",
+    /** Hermes 网关直连时的 Dashboard 地址（如 http://host:9119） */
+    val hermesGatewayUrl: String = "",
+    /** SSH 模式下远端 Dashboard 监听主机（默认 127.0.0.1） */
+    val hermesDashboardHost: String = "127.0.0.1",
+    /** SSH 模式下远端 Dashboard 监听端口（默认 9119） */
+    val hermesDashboardPort: Int = 9119,
+    /** Hermes Dashboard 登录用户名 */
+    val hermesUsername: String = "",
+    /** Hermes Dashboard 登录密码（随加密注册表保存） */
+    val hermesPassword: String = "",
     /**
      * 接管已有实例：远端若存在「用别的命令启动」的 dsh 网关，照样接管复用，
      * 不报错、尽量不重启进程（重启会打断该实例上正在跑的会话）。

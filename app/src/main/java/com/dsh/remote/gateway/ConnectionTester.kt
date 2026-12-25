@@ -5,6 +5,7 @@ import com.dsh.remote.antigravity.AntigravityAcpClient
 import com.dsh.remote.antigravity.AntigravityConnectClient
 import com.dsh.remote.antigravity.AntigravityLanguageServerNotFoundException
 import com.dsh.remote.codex.CodexClient
+import com.dsh.remote.hermes.HermesClient
 import com.dsh.remote.localdsh.LocalDshEnvironment
 import com.dsh.remote.localdsh.LocalDshPaths
 import com.dsh.remote.localdsh.LocalDshRuntime
@@ -236,6 +237,35 @@ class ConnectionTester {
             TestReport(legs, false).also { _lastReport.value = it }
         } finally {
             cc.close()
+        }
+    }
+
+    /** Hermes Agent：SSH/直连 → Dashboard 密码登录 + WS ticket → `/api/ws` JSON-RPC → session.list。 */
+    suspend fun testHermes(entry: GatewayEntry): TestReport = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val legs = mutableListOf<Leg>()
+        val client = HermesClient(entry, object : HermesClient.Listener {
+            override fun onEvent(type: String, sessionId: String, payload: JsonObject?, params: JsonObject) {}
+            override fun onServerRequest(requestId: JsonElement, method: String, params: JsonObject) {}
+            override fun onDisconnected(reason: String) {}
+        })
+        try {
+            client.connect()
+            legs += Leg.Step(
+                if (entry.hermesMode == "ssh") "SSH 隧道" else "网关连接",
+                true,
+                if (entry.hermesMode == "ssh") {
+                    "${entry.sshHost} → ${entry.hermesDashboardHost.ifBlank { "127.0.0.1" }}:${entry.hermesDashboardPort}"
+                } else entry.hermesGatewayUrl,
+            )
+            legs += Leg.Step("登录与 WebSocket", true, "密码登录 + ws-ticket + /api/ws 握手成功")
+            val sessions = client.listSessions()
+            legs += Leg.Step("会话列表", true, "读取到 ${sessions.size} 个 Hermes 会话")
+            TestReport(legs, true).also { _lastReport.value = it }
+        } catch (e: Exception) {
+            legs += Leg.Step("Hermes 连接", false, e.message ?: e.javaClass.simpleName)
+            TestReport(legs, false).also { _lastReport.value = it }
+        } finally {
+            client.close()
         }
     }
 

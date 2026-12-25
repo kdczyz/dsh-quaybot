@@ -18,19 +18,22 @@ internal enum class AgentBrand {
     DSH,
     CODEX,
     ANTIGRAVITY,
+    HERMES,
 }
 
-/** 把连接类型归一到三个 App 品牌；SSH / 网关 / 本机自托管都属于 DSH。 */
+/** 把连接类型归一到四个 App 品牌；SSH / 网关 / 本机自托管都属于 DSH。 */
 internal fun ConnectionKind.toAgentBrand(): AgentBrand = when (this) {
     ConnectionKind.CODEX -> AgentBrand.CODEX
     ConnectionKind.ANTIGRAVITY -> AgentBrand.ANTIGRAVITY
+    ConnectionKind.HERMES -> AgentBrand.HERMES
     else -> AgentBrand.DSH
 }
 
 /**
  * 统一绘制官方 App 图标：
- * DSH 鱼形、Codex（OpenAI）结形按主题前色着色，Antigravity 保留官方渐变原色。
- * [size] 是视觉基准尺寸，内部按三家图形的留白比例做轻微补偿，保证并排看起来一样大。
+ * DSH 鱼形、Codex（OpenAI）结形按主题前色着色；Antigravity 保留官方渐变原色；
+ * Hermes 使用官方 app icon（浅色主题白底、深色主题墨底，取自 hermes-agent 仓库 icon/icon-dark）。
+ * [size] 是视觉基准尺寸，内部按各家图形的留白比例做轻微补偿，保证并排看起来一样大。
  */
 @Composable
 internal fun AgentBrandMark(
@@ -45,6 +48,7 @@ internal fun AgentBrandMark(
         AgentBrand.DSH -> size
         AgentBrand.CODEX -> size * 1.04f
         AgentBrand.ANTIGRAVITY -> size * 1.16f
+        AgentBrand.HERMES -> size
     }
     when (brand) {
         AgentBrand.DSH -> Icon(
@@ -61,6 +65,14 @@ internal fun AgentBrandMark(
         )
         AgentBrand.ANTIGRAVITY -> Image(
             painter = painterResource(id = R.drawable.ic_agent_antigravity),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = modifier.size(markSize),
+        )
+        AgentBrand.HERMES -> Image(
+            painter = painterResource(
+                id = if (light) R.drawable.ic_agent_hermes_light else R.drawable.ic_agent_hermes_dark,
+            ),
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             modifier = modifier.size(markSize),

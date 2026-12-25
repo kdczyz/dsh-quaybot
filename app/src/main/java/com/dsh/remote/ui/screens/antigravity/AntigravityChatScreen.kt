@@ -1233,6 +1233,7 @@ internal fun buildAntigravityFolders(
 }
 
 private fun antigravityHostSubtitle(entry: GatewayEntry): String = when (entry.kind) {
+    ConnectionKind.HERMES -> "${entry.hermesGatewayUrl.ifBlank { entry.sshHost }} · Hermes"
     ConnectionKind.ANTIGRAVITY -> if (entry.isGatewayRemoteTransport()) {
         "${entry.accountHostId.ifBlank { entry.url }} · Antigravity 网关"
     } else {
