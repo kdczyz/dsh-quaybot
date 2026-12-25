@@ -1,5 +1,6 @@
 package com.dsh.remote.ui.screens.hermes
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -38,12 +40,14 @@ import com.dsh.remote.gateway.ChatTranscript
 import com.dsh.remote.gateway.ConnectionKind
 import com.dsh.remote.gateway.GatewayEntry
 import com.dsh.remote.gateway.LiveSession
+import com.dsh.remote.gateway.isHermesRelayTransport
 import com.dsh.remote.hermes.HermesApproval
 import com.dsh.remote.hermes.HermesChatController
 import com.dsh.remote.hermes.HermesMessage
 import com.dsh.remote.hermes.HermesRole
 import com.dsh.remote.hermes.HermesSessionSummary
 import com.dsh.remote.hermes.HermesWorkspace
+import com.dsh.remote.ui.GatewayViewModel
 import com.dsh.remote.ui.screens.ChatReplicaScreen
 import com.dsh.remote.ui.screens.chat.AgentBrand
 import com.dsh.remote.ui.screens.chat.AgentNewChatHero
@@ -59,13 +63,17 @@ import com.dsh.remote.ui.screens.chat.DshChatModel
 import com.dsh.remote.ui.screens.chat.DshNoticeRow
 import com.dsh.remote.ui.screens.chat.DshProcessGroupRow
 import com.dsh.remote.ui.screens.chat.DshTheme
+import com.dsh.remote.ui.screens.chat.DeviceSystemStats
 import com.dsh.remote.ui.screens.chat.GatewayDisconnectedHero
+import com.dsh.remote.ui.screens.chat.HostScreenControlSheet
+import com.dsh.remote.ui.screens.chat.HostScreenSidebarCardForVm
 import com.dsh.remote.ui.screens.chat.LinkBlue
 import com.dsh.remote.ui.screens.chat.ModelSelectorSheet
 import com.dsh.remote.ui.screens.chat.ReplicaAccount
 import com.dsh.remote.ui.screens.chat.ReplicaFolder
 import com.dsh.remote.ui.screens.chat.ReplicaMessage
 import com.dsh.remote.ui.screens.chat.ReplicaSession
+import com.dsh.remote.ui.screens.chat.ReplicaRightSidebar
 import com.dsh.remote.ui.screens.chat.SurfaceWhite
 import com.dsh.remote.ui.screens.chat.TextGray
 import com.dsh.remote.ui.screens.chat.TextWhite
@@ -81,6 +89,7 @@ import kotlinx.serialization.json.put
  */
 @Composable
 fun HermesChatScreen(
+    vm: GatewayViewModel,
     entry: GatewayEntry,
     hosts: List<GatewayEntry>,
     onSwitchHost: (GatewayEntry) -> Unit,
@@ -88,9 +97,10 @@ fun HermesChatScreen(
     onEditHost: (GatewayEntry) -> Unit,
     onDisconnect: () -> Unit,
 ) {
-    val controller = remember(entry.id) { HermesChatController() }
+    val controller = remember(entry.id) { HermesChatController(vm::createRemoteGatewaySessionProvider) }
     LaunchedEffect(entry) { controller.connect(entry) }
     DisposableEffect(controller) { onDispose { controller.close() } }
+    val context = LocalContext.current
     // Hermes 的附件在发送时通过 image/file.attach 上传，这里只负责本地相册/拍照/文件选择与压缩。
     val attachmentHandle = rememberRemoteComposerAttachments(key = entry.id) { name, _ -> name }
     val attachmentHandleRef = rememberUpdatedState(attachmentHandle)
@@ -103,6 +113,8 @@ fun HermesChatScreen(
     val showModelPicker = remember(entry.id) { mutableStateOf(false) }
     val favouriteModels = remember(entry.id) { mutableStateOf(setOf<String>()) }
     val rightSidebarNonce = remember(entry.id) { mutableStateOf(0) }
+    val rightSidebarTab = remember(entry.id) { mutableStateOf("trajectory") }
+    var showHostScreenSheet by remember(entry.id) { mutableStateOf(false) }
     val expandedGroups = remember(entry.id) { mutableStateMapOf<String, Boolean>() }
     val expandedTools = remember(entry.id) { mutableStateMapOf<String, Boolean>() }
 
@@ -173,27 +185,29 @@ fun HermesChatScreen(
         )
     }
 
-    val accounts = remember(hosts, entry.id, state.connected, state.status) {
+    val accounts = remember(hosts, entry.id, state.connected, state.status, vm.remoteGatewayOnline, vm.quayAccountSession) {
         hosts.map { host ->
-            val current = host.id == entry.id
+            val current = host.id == entry.id || (host.accountHostId.isNotBlank() && host.accountHostId.equals(entry.accountHostId, ignoreCase = true))
+            val remoteOnline = vm.isRemoteGatewayOnline(host)
             ReplicaAccount(
                 name = host.name.ifBlank { host.sshHost.ifBlank { host.url.ifBlank { host.kind.name } } },
                 subtitle = hermesHostSubtitle(host),
                 kind = host.kind,
                 status = when {
+                    current && state.connected && host.isHermesRelayTransport() -> state.status.ifBlank { "已连接" }
                     current && state.connected -> "已连接"
                     current && state.connecting -> "连接中"
                     current && state.error != null -> "连接失败"
-                    host.kind == ConnectionKind.HERMES -> "Hermes"
-                    host.kind == ConnectionKind.ANTIGRAVITY -> "Antigravity"
-                    host.kind == ConnectionKind.CODEX -> "Codex"
-                    else -> "DSH"
+                    remoteOnline -> "在线"
+                    else -> "离线"
                 },
-                online = current && state.connected,
+                online = (current && state.connected) || remoteOnline,
             )
         }
     }
-    val selectedAccount = hosts.indexOfFirst { it.id == entry.id }.coerceAtLeast(0)
+    val selectedAccount = hosts.indexOfFirst {
+        it.id == entry.id || (it.accountHostId.isNotBlank() && it.accountHostId.equals(entry.accountHostId, ignoreCase = true))
+    }.coerceAtLeast(0)
 
     val folders = remember(state.sessions, state.workspaces, state.profiles, state.activeSessionId, state.running, collapsedFolders.value) {
         if (state.sessions.isEmpty()) emptyList() else {
@@ -404,6 +418,7 @@ fun HermesChatScreen(
             }
             override fun onAccountToggle() {
                 accountPanelExpanded.value = !accountPanelExpanded.value
+                if (accountPanelExpanded.value) vm.refreshRemoteGatewayStatus()
             }
             override fun onAccountCollapse() {
                 accountPanelExpanded.value = false
@@ -435,7 +450,21 @@ fun HermesChatScreen(
             override fun onTopBarOpenFiles() {
                 rightSidebarNonce.value++
             }
-            override fun onTopBarShowScreen() {}
+            override fun onRightSidebarTabSelect(tab: String) {
+                rightSidebarTab.value = tab
+            }
+            override fun onTopBarShowScreen() {
+                if (vm.supportsHostScreenForActive()) {
+                    showHostScreenSheet = true
+                    vm.prepareHostScreenForViewing()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "未绑定 acdRemote 屏幕宿主，请在编辑连接中选择",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
             override fun onSelectAgentPreset(presetId: String) {}
             override fun onRefreshAgentPresets() {}
         }
@@ -450,6 +479,8 @@ fun HermesChatScreen(
         accounts = accounts,
         selectedAccount = selectedAccount,
         accountPanelExpanded = accountPanelExpanded.value,
+        accountDisplayName = vm.quayAccountSession.email,
+        accountSignedIn = vm.quayAccountSession.isLoggedIn,
         currentSessionId = state.activeSessionId.orEmpty(),
         folders = folders,
         currentModelName = state.model?.takeIf { it.isNotBlank() }?.let { m ->
@@ -475,10 +506,13 @@ fun HermesChatScreen(
         traceEvents = emptyList(),
         traceTurns = traceChatItems.count { it.kind == ChatTranscript.Kind.User },
         traceSteps = traceChatItems.size,
-        rightSidebarTab = "trajectory",
+        rightSidebarTab = rightSidebarTab.value,
         openRightSidebarNonce = rightSidebarNonce.value,
         pendingActionLabel = if (connecting) state.status else null,
     )
+    val gatewayStatsFetch: suspend () -> Result<DeviceSystemStats> = remember(vm) {
+        { vm.fetchGatewaySystemStats() }
+    }
 
     ChatReplicaScreen(
         state = uiState,
@@ -495,6 +529,32 @@ fun HermesChatScreen(
                 onEdit = { onClose(); editHostRef.value(entry) },
                 onDisconnect = { onClose(); disconnectRef.value() },
                 onClose = onClose,
+            )
+        },
+        rightSidebarContent = {
+            ReplicaRightSidebar(
+                modifier = Modifier.fillMaxSize(),
+                events = emptyList(),
+                items = traceChatItems,
+                hasMoreHistory = false,
+                onLoadOlderHistory = {},
+                turns = traceChatItems.count { it.kind == ChatTranscript.Kind.User },
+                steps = traceChatItems.size,
+                selectedTab = rightSidebarTab.value,
+                onSelectTab = { rightSidebarTab.value = it },
+                hostLabel = entry.name,
+                hostHome = state.cwd.orEmpty(),
+                hostRemoteUrl = hermesHostSubtitle(entry),
+                sessionCwd = state.cwd.orEmpty(),
+                onFetchGatewaySystemStats = gatewayStatsFetch,
+                hostScreenSection = {
+                    HostScreenSidebarCardForVm(
+                        vm = vm,
+                        hostKey = entry.id,
+                        hostHome = state.cwd.orEmpty(),
+                        isUsageTabActive = rightSidebarTab.value == "usage",
+                    )
+                },
             )
         },
         messageContent = { listState, bottomPadding ->
@@ -654,6 +714,15 @@ fun HermesChatScreen(
             onChoice = { choice -> controller.respondApproval(approval, choice) },
         )
     }
+
+    if (showHostScreenSheet) {
+        HostScreenControlSheet(
+            vm = vm,
+            hostKey = entry.id,
+            hostHome = state.cwd.orEmpty(),
+            onDismiss = { showHostScreenSheet = false },
+        )
+    }
 }
 
 @Composable
@@ -668,10 +737,10 @@ private fun HermesConnectionSettings(
     onDisconnect: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val target = if (entry.hermesMode == "ssh") {
-        "${entry.sshHost} → ${entry.hermesDashboardHost.ifBlank { "127.0.0.1" }}:${entry.hermesDashboardPort}"
-    } else {
-        entry.hermesGatewayUrl
+    val target = when {
+        entry.isHermesRelayTransport() -> entry.accountHostId.ifBlank { entry.url }
+        entry.hermesMode == "ssh" -> "${entry.sshHost} → ${entry.hermesDashboardHost.ifBlank { "127.0.0.1" }}:${entry.hermesDashboardPort}"
+        else -> entry.hermesGatewayUrl
     }
     Column(
         modifier = Modifier
@@ -685,6 +754,15 @@ private fun HermesConnectionSettings(
         }
         Text(entry.name.ifBlank { target }, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextWhite)
         Text(target, fontSize = 12.sp, color = TextGray)
+        Text(
+            text = when {
+                entry.isHermesRelayTransport() -> "远程屏幕：自动复用当前 acdRemote 网关"
+                entry.hermesScreenHostId.isBlank() -> "远程屏幕：未绑定 acdRemote（编辑连接可绑定同一 QuayRemote 账号下的电脑）"
+                else -> "远程屏幕：acdRemote ${entry.hermesScreenHostId}"
+            },
+            fontSize = 12.sp,
+            color = TextGray,
+        )
         Text(status, fontSize = 12.sp, color = if (connected) LinkBlue else TextGray)
         error?.takeIf { it.isNotBlank() }?.let { err ->
             Text(text = err, fontSize = 12.sp, lineHeight = 17.sp, color = androidx.compose.ui.graphics.Color(0xFFDC2626))
@@ -879,10 +957,10 @@ private fun hermesMessagesToTraceItems(messages: List<HermesMessage>): List<Chat
 }
 
 private fun hermesHostSubtitle(entry: GatewayEntry): String = when (entry.kind) {
-    ConnectionKind.HERMES -> if (entry.hermesMode == "ssh") {
-        "${entry.sshHost} · Hermes"
-    } else {
-        "${entry.hermesGatewayUrl} · Hermes"
+    ConnectionKind.HERMES -> when {
+        entry.isHermesRelayTransport() -> "${entry.accountHostId.ifBlank { entry.url }} · Hermes 中继"
+        entry.hermesMode == "ssh" -> "${entry.sshHost} · Hermes"
+        else -> "${entry.hermesGatewayUrl} · Hermes"
     }
     ConnectionKind.ANTIGRAVITY -> "${entry.sshHost} · Antigravity"
     ConnectionKind.CODEX -> "${entry.sshHost} · Codex CLI"

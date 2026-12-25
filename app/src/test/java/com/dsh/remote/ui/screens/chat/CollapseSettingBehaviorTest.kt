@@ -85,20 +85,86 @@ class CollapseSettingBehaviorTest {
 
     @Test
     fun `completion mode clears manual expansion only when collapse is enabled`() {
-        fun fn(folded: String, timing: String, closed: Boolean, latest: Boolean, running: Boolean) =
+        fun fn(
+            folded: String,
+            timing: String,
+            closed: Boolean,
+            latest: Boolean,
+            running: Boolean,
+            followedByFormalText: Boolean = false,
+        ) =
             DshChatModel.TranscriptViewMode.shouldClearManualExpansionOnClose(
-                folded, timing, closed, latest, running,
+                folded, timing, closed, latest, running, followedByFormalText,
             )
         // 回答已结束（running=false）才清
         assertTrue(fn("final", "completion", true, true, false))
         // 回答仍在流式：不清，继续展示流程
         assertEquals(false, fn("final", "completion", true, true, true))
+        // 正式文本已经出现：它之前的旧流程立即清掉手动展开态
+        assertTrue(fn("final", "completion", true, true, true, followedByFormalText = true))
         assertEquals(false, fn("final", "completion", false, true, false))
         // next-input：最新轮不清，等不再是最新轮才清（下条消息进来）
         assertEquals(false, fn("final", "next-input", true, true, false))
+        assertEquals(false, fn("final", "next-input", true, true, true))
         assertTrue(fn("final", "next-input", true, false, true))
+        // 但正式文本是显式收尾点，next-input 下也必须立即收起旧流程
+        assertTrue(fn("final", "next-input", true, true, true, followedByFormalText = true))
         // 全部回复只保留所有 Assistant 文本；流程仍按 completion 收起并清掉旧手动展开态
         assertTrue(fn("all", "completion", true, true, false))
+    }
+
+    @Test
+    fun `every formal reply immediately folds earlier completed tool calls into one row`() {
+        val items = listOf(
+            ChatItem(Kind.User, 1, "u1", text = "开始构建", turn = 1),
+            ChatItem(Kind.Thinking, 2, "th1", text = "先构建", turn = 1),
+            ChatItem(
+                Kind.Tool, 3, "t1", turn = 1,
+                tool = ToolInfo("c1", "bash", """{"command":"./gradlew assembleRelease"}"""),
+                toolStatus = ToolStatus.SUCCEEDED,
+            ),
+            ChatItem(Kind.Assistant, 4, "a1", text = "构建完成，正在核验产物", turn = 1),
+            ChatItem(
+                Kind.Tool, 5, "t2", turn = 1,
+                tool = ToolInfo("c2", "job_output", """{"job_id":"build"}"""),
+                toolStatus = ToolStatus.RUNNING,
+            ),
+        )
+        val entries = DshChatModel.buildFlowEntries(
+            items, sessionRunning = true, transcriptView = "partial",
+            foldedReplies = "all", collapseTiming = "next-input",
+        )
+        val groups = entries.filterIsInstance<DshChatModel.FlowEntry.ProcessGroup>()
+        assertEquals(2, groups.size)
+        val oldGroup = groups[0]
+        val liveGroup = groups[1]
+        assertTrue("formal reply closes the process group before it", oldGroup.closed)
+        assertTrue("formal reply marks the preceding process group for one-line collapse", oldGroup.followedByFormalText)
+        assertFalse("the process group after the latest reply is still live", liveGroup.closed)
+        assertFalse(liveGroup.followedByFormalText)
+
+        val mode = DshChatModel.TranscriptViewMode
+        assertTrue(
+            "the old group collapses immediately even while the turn is still running",
+            mode.collapsesToSummary(
+                view = "partial", foldedReplies = "all", collapseTiming = "next-input",
+                groupClosed = oldGroup.closed, isLatestTurn = true, running = true,
+                expanded = false, followedByFormalText = oldGroup.followedByFormalText,
+            ),
+        )
+        assertFalse(
+            "the live group keeps its latest-three-row window",
+            mode.collapsesToSummary(
+                view = "partial", foldedReplies = "all", collapseTiming = "next-input",
+                groupClosed = liveGroup.closed, isLatestTurn = true, running = true,
+                expanded = false, followedByFormalText = liveGroup.followedByFormalText,
+            ),
+        )
+        // 正式文本本身保留在流程里，没有被折叠或合并掉。
+        assertEquals(
+            "a1",
+            entries.filterIsInstance<DshChatModel.FlowEntry.AssistantRow>().single().item.key,
+        )
     }
 
     @Test

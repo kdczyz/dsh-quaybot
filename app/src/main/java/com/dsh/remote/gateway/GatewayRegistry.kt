@@ -87,7 +87,7 @@ data class GatewayEntry(
      */
     val antigravityDesktopMigrated: Boolean = true,
     // --- Hermes Agent 远程连接字段 ---
-    /** Hermes 连接方式："gateway"（直连 Dashboard）或 "ssh"（SSH 隧道到远端 Dashboard） */
+    /** Hermes 连接方式："relay"（QuayRemote E2EE 网关）、"gateway"（直连 Dashboard）或 "ssh"（SSH 隧道到远端 Dashboard） */
     val hermesMode: String = "gateway",
     /** Hermes 网关直连时的 Dashboard 地址（如 http://host:9119） */
     val hermesGatewayUrl: String = "",
@@ -99,6 +99,12 @@ data class GatewayEntry(
     val hermesUsername: String = "",
     /** Hermes Dashboard 登录密码（随加密注册表保存） */
     val hermesPassword: String = "",
+    /**
+     * Hermes 远程屏幕宿主（acdRemote QuayRemote 账号设备 hostId）。
+     * 非空时 Hermes 页面可经同一 QuayRemote 账号绑定该设备的 E2EE 网关查看/接管物理主屏幕；
+     * 留空则 Hermes 连接不启用远程屏幕。聊天仍走 Hermes 自身的网关直连 / SSH 隧道。
+     */
+    val hermesScreenHostId: String = "",
     /**
      * 接管已有实例：远端若存在「用别的命令启动」的 dsh 网关，照样接管复用，
      * 不报错、尽量不重启进程（重启会打断该实例上正在跑的会话）。
@@ -150,8 +156,19 @@ data class GatewayEntry(
 const val REMOTE_TRANSPORT_SSH = "ssh"
 const val REMOTE_TRANSPORT_GATEWAY = "gateway"
 
+/** 该主机是否具备远程屏幕后端（DSH 走既有 BotMode；Codex/Antigravity 需 QuayRemote 网关；Hermes 中继模式自动复用，直连/SSH 需绑定 acdRemote 屏幕宿主）。 */
+fun GatewayEntry.hasRemoteScreenHost(): Boolean = when (kind) {
+    ConnectionKind.GATEWAY, ConnectionKind.SSH, ConnectionKind.LOCAL -> true
+    ConnectionKind.CODEX, ConnectionKind.ANTIGRAVITY -> isGatewayRemoteTransport()
+    ConnectionKind.HERMES -> isHermesRelayTransport() || hermesScreenHostId.isNotBlank()
+}
+
 fun GatewayEntry.isGatewayRemoteTransport(): Boolean =
     remoteTransport.equals(REMOTE_TRANSPORT_GATEWAY, ignoreCase = true)
+
+/** Hermes 是否经 QuayRemote E2EE 网关中继（LAN 直连优先 + 多中继容灾，内层仍强制 Hermes 账号密码认证）。 */
+fun GatewayEntry.isHermesRelayTransport(): Boolean =
+    kind == ConnectionKind.HERMES && (hermesMode.equals("relay", ignoreCase = true) || isGatewayRemoteTransport())
 
 private val TOKEN_PARAM_REGEX = Regex("""(?:[?&]|^)token=([^&#\s]+)""")
 private val FRAGMENT_PSK_REGEX = Regex("""(?:#|&)k=([A-Za-z0-9_-]{16,})""")

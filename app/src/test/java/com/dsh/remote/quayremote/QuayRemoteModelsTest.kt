@@ -1,5 +1,8 @@
 package com.dsh.remote.quayremote
 
+import com.dsh.remote.gateway.ConnectionKind
+import com.dsh.remote.gateway.GatewayEntry
+import com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -233,5 +236,88 @@ class QuayRemoteModelsTest {
         )
         assertNull(QuayRemoteModels.extractHostIdFromUrl(base, "https://quaybot.cc.cd/devices"))
         assertNull(QuayRemoteModels.extractHostIdFromUrl(base, "https://quaybot.cc.cd/auth?mode=login"))
+    }
+
+    @Test
+    fun parseHosts_parsesAgentTypeAndMapsKindAndLabel() {
+        val raw = """
+            {"ok":true,"hosts":[
+              {"hostId":"u/remote1","deviceName":"Mac","agentType":"dsh","online":true},
+              {"hostId":"u/remote2","deviceName":"Mac","agentType":"Antigravity","online":true},
+              {"hostId":"u/remote3","deviceName":"Mac","agentType":"codex","online":true},
+              {"hostId":"u/remote4","deviceName":"Mac","agentType":"hermes","online":true},
+              {"hostId":"u/remote5","deviceName":"Legacy","online":true}
+            ]}
+        """.trimIndent()
+        val r = QuayRemoteModels.parseHostsResponse(raw)
+        assertTrue(r.ok)
+        assertEquals(ConnectionKind.GATEWAY, r.hosts[0].connectionKind)
+        assertEquals("DSH", r.hosts[0].agentLabel)
+        assertEquals(ConnectionKind.ANTIGRAVITY, r.hosts[1].connectionKind)
+        assertEquals("Antigravity", r.hosts[1].agentLabel)
+        assertEquals(ConnectionKind.CODEX, r.hosts[2].connectionKind)
+        assertEquals("Codex", r.hosts[2].agentLabel)
+        assertEquals(ConnectionKind.HERMES, r.hosts[3].connectionKind)
+        assertEquals("Hermes", r.hosts[3].agentLabel)
+        assertEquals(ConnectionKind.GATEWAY, r.hosts[4].connectionKind)
+        assertEquals("", r.hosts[4].agentLabel)
+    }
+
+    @Test
+    fun filterActiveRemotes_keepsOnlyOnlineEnabledAndMatchesAgentTypeWithLegacyFallback() {
+        val hosts = listOf(
+            QuayRemoteModels.Host(hostId = "u/remote1", deviceName = "A", agentType = "dsh", online = true, disabled = false),
+            QuayRemoteModels.Host(hostId = "u/remote2", deviceName = "B", agentType = "codex", online = false, disabled = false),
+            QuayRemoteModels.Host(hostId = "u/remote3", deviceName = "C", agentType = "codex", online = true, disabled = true),
+            QuayRemoteModels.Host(hostId = "u/remote4", deviceName = "D", agentType = "codex", online = true, disabled = false),
+            QuayRemoteModels.Host(hostId = "u/remote5", deviceName = "E", agentType = "", online = true, disabled = false),
+        )
+        assertEquals(listOf("u/remote1", "u/remote4", "u/remote5"), QuayRemoteModels.filterActiveRemotes(hosts).map { it.hostId })
+        assertEquals(listOf("u/remote4", "u/remote5"), QuayRemoteModels.filterActiveRemotes(hosts, "codex").map { it.hostId })
+        assertEquals(listOf("u/remote1", "u/remote5"), QuayRemoteModels.filterActiveRemotes(hosts, "dsh").map { it.hostId })
+    }
+
+    @Test
+    fun buildVisibleConnectionEntries_projectsActiveRemotesAndHidesStaleEntries() {
+        val saved = listOf(
+            GatewayEntry(id = "local-ssh", kind = ConnectionKind.SSH, name = "SSH Host", sshHost = "user@1.2.3.4"),
+            GatewayEntry(id = "old-dsh", kind = ConnectionKind.GATEWAY, name = "Offline Old", url = "https://quaybot.cc.cd/old/remote1", accountHostId = "old/remote1"),
+            GatewayEntry(
+                id = "saved-hermes",
+                kind = ConnectionKind.HERMES,
+                name = "My Hermes",
+                url = "https://quaybot.cc.cd/u/remote4",
+                accountHostId = "u/remote4",
+                hermesMode = "relay",
+                hermesUsername = "alice",
+                hermesPassword = "secret",
+            ),
+        )
+        val remotes = listOf(
+            QuayRemoteModels.Host(hostId = "u/remote1", deviceName = "Mac-DSH", agentType = "dsh", online = true),
+            QuayRemoteModels.Host(hostId = "u/remote2", deviceName = "Mac-AGY", agentType = "antigravity", online = true),
+            QuayRemoteModels.Host(hostId = "u/remote3", deviceName = "Mac-Offline", agentType = "codex", online = false),
+            QuayRemoteModels.Host(hostId = "u/remote4", deviceName = "Mac-Hermes", agentType = "hermes", online = true),
+        )
+
+        // 未登录：仅保留非账号条目
+        val loggedOut = QuayRemoteModels.buildVisibleConnectionEntries(saved, false, "https://quaybot.cc.cd", remotes, true)
+        assertEquals(listOf("local-ssh"), loggedOut.map { it.id })
+
+        // 已登录但未加载完成：不闪现旧账号条目
+        val loading = QuayRemoteModels.buildVisibleConnectionEntries(saved, true, "https://quaybot.cc.cd", remotes, false)
+        assertTrue(loading.isEmpty())
+
+        // 已登录且加载完成：自动投影所有在线 remote，复用 Hermes 凭据，过滤离线与旧账号条目
+        val visible = QuayRemoteModels.buildVisibleConnectionEntries(saved, true, "https://quaybot.cc.cd", remotes, true)
+        assertEquals(listOf("u/remote2", "u/remote1", "u/remote4"), visible.map { it.accountHostId })
+        assertEquals(ConnectionKind.ANTIGRAVITY, visible[0].kind)
+        assertEquals("remote:u/remote2", visible[0].id)
+        assertEquals(REMOTE_TRANSPORT_GATEWAY, visible[0].remoteTransport)
+        assertEquals(ConnectionKind.GATEWAY, visible[1].kind)
+        assertEquals("remote:u/remote1", visible[1].id)
+        assertEquals("saved-hermes", visible[2].id)
+        assertEquals("alice", visible[2].hermesUsername)
+        assertEquals("secret", visible[2].hermesPassword)
     }
 }

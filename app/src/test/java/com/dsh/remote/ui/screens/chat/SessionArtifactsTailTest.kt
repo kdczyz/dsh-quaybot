@@ -94,7 +94,7 @@ class SessionArtifactsTailTest {
     // ---- 会话结束收起工作过程 ----
 
     @Test
-    fun `hidden mode collapses immediately while partial keeps three rows during and after run`() {
+    fun `formal reply collapses old groups while the live partial group keeps its three rows`() {
         val mode = DshChatModel.TranscriptViewMode
         // 不展示档：运行中/结束/默认收起都只留一行摘要，点开才显示轨迹
         assertTrue(mode.collapsesToSummary("hidden", "final", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = false))
@@ -102,10 +102,23 @@ class SessionArtifactsTailTest {
         assertTrue(mode.collapsesToSummary("hidden", "all", "next-input", groupClosed = true, isLatestTurn = false, running = false, expanded = false))
         assertFalse(mode.collapsesToSummary("hidden", "final", "completion", groupClosed = false, isLatestTurn = true, running = true, expanded = true))
 
-        // 展示部分档：不算整组折成一行，默认只铺最新 3 行窗口（无论运行中或结束、无论收起时机）
-        assertFalse(mode.collapsesToSummary("partial", "final", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = false))
+        // 展示部分档：正在执行的组保留最新 3 行；闭合的旧组遇到正式文本就折成一行
         assertFalse(mode.collapsesToSummary("partial", "final", "completion", groupClosed = false, isLatestTurn = true, running = true, expanded = false))
-        assertFalse(mode.collapsesToSummary("partial", "all", "next-input", groupClosed = true, isLatestTurn = false, running = false, expanded = false))
+        assertTrue(mode.collapsesToSummary("partial", "final", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = false))
+        assertTrue(
+            mode.collapsesToSummary(
+                "partial", "final", "completion", groupClosed = true, isLatestTurn = true,
+                running = true, expanded = false, followedByFormalText = true,
+            ),
+        )
+        assertFalse(mode.collapsesToSummary("partial", "all", "next-input", groupClosed = true, isLatestTurn = true, running = true, expanded = false))
+        assertTrue(
+            mode.collapsesToSummary(
+                "partial", "all", "next-input", groupClosed = true, isLatestTurn = true,
+                running = true, expanded = false, followedByFormalText = true,
+            ),
+        )
+        assertFalse(mode.collapsesToSummary("partial", "final", "completion", groupClosed = true, isLatestTurn = true, running = false, expanded = true))
         assertEquals(3, mode.liveWindow((1..9).toList(), "partial").size)
         assertEquals(emptyList<Int>(), mode.liveWindow((1..9).toList(), "hidden"))
     }

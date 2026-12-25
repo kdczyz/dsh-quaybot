@@ -55,10 +55,12 @@ class DshChatModelTest {
         assertTrue(entries[0] is DshChatModel.FlowEntry.UserRow)
         val firstGroup = entries[1] as DshChatModel.FlowEntry.ProcessGroup
         assertTrue(firstGroup.closed)
+        assertTrue("a formal reply after the group starts its one-line collapse", firstGroup.followedByFormalText)
         assertEquals("执行了命令", firstGroup.title)
         assertTrue(entries[2] is DshChatModel.FlowEntry.AssistantRow)
         val liveGroup = entries[3] as DshChatModel.FlowEntry.ProcessGroup
         assertFalse(liveGroup.closed)
+        assertFalse("the group after the latest reply is still the live trajectory", liveGroup.followedByFormalText)
         assertEquals("正在搜索网页", liveGroup.title)
         assertEquals("deepseek harness", liveGroup.detail)
     }
@@ -180,6 +182,7 @@ class DshChatModelTest {
         assertTrue(entries1[0] === entries2[0])
         assertTrue(entries1[1] === entries2[1])
         assertTrue(entries1[2] === entries2[2])
+        assertTrue((entries2[1] as DshChatModel.FlowEntry.ProcessGroup).followedByFormalText)
         assertEquals("正在流式回复中…", (entries2[4] as DshChatModel.FlowEntry.AssistantRow).item.text)
     }
 

@@ -1,5 +1,8 @@
 package com.dsh.remote.quayremote
 
+import com.dsh.remote.gateway.ConnectionKind
+import com.dsh.remote.gateway.GatewayEntry
+import com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -60,6 +63,7 @@ object QuayRemoteModels {
         val hostId: String,
         @SerialName("deviceName") val deviceName: String = "",
         val label: String = "",
+        val agentType: String = "",
         val publicUrl: String = "",
         val entryUrl: String = "",
         val online: Boolean = false,
@@ -73,8 +77,124 @@ object QuayRemoteModels {
         val displayName: String
             get() = label.ifBlank { deviceName }.ifBlank { hostId }
 
+        /** 规范化后的 Agent 类型（dsh / antigravity / codex / hermes，旧版中继为空）。 */
+        val normalizedAgentType: String
+            get() = agentType.trim().lowercase()
+
+        /** 仅当远端隧道实际在线且未被禁用时，视为已启动并分配的有效 remote。 */
+        val isActiveAssignedRemote: Boolean
+            get() = online && !disabled
+
+        /** 对应 Quay 客户端连接类型（未返回 agentType 时默认视为 DSH 网关）。 */
+        val connectionKind: ConnectionKind
+            get() = when (normalizedAgentType) {
+                "antigravity" -> ConnectionKind.ANTIGRAVITY
+                "codex" -> ConnectionKind.CODEX
+                "hermes" -> ConnectionKind.HERMES
+                else -> ConnectionKind.GATEWAY
+            }
+
+        /** 用于 UI 角标展示的 Agent 标签。 */
+        val agentLabel: String
+            get() = when (normalizedAgentType) {
+                "dsh" -> "DSH"
+                "antigravity" -> "Antigravity"
+                "codex" -> "Codex"
+                "hermes" -> "Hermes"
+                else -> ""
+            }
+
         /** App 连接用的设备入口：中转根 URL + hostId（`<账号>/remoteN`）。 */
         val entryPath: String get() = "/$hostId"
+    }
+
+    /**
+     * 过滤出当前已启动并由登录账号分配的有效 remote：
+     * - 严格只保留 `online && !disabled`；
+     * - 若指定 `expectedAgentType`，优先精确匹配，同时兼容未返回 `agentType` 的旧版中继。
+     */
+    fun filterActiveRemotes(
+        hosts: List<Host>,
+        expectedAgentType: String = "",
+    ): List<Host> {
+        val expected = expectedAgentType.trim().lowercase()
+        return hosts
+            .filter { host ->
+                host.isActiveAssignedRemote && (
+                    expected.isBlank() ||
+                        host.normalizedAgentType.isBlank() ||
+                        host.normalizedAgentType == expected
+                    )
+            }
+            .sortedWith(compareBy<Host> { it.displayName.lowercase() }.thenBy { it.hostId.lowercase() })
+    }
+
+    /**
+     * 构造连接列表实际展示的条目：
+     * - 已登录 QuayRemote 账号时，只显示当前账号下已启动且在线（`online && !disabled`）的 remote；
+     *   若本地已有同 `accountHostId` 条目则复用（保留 Hermes 账号密码 / 工作目录等配置），
+     *   否则按 `agentType` 自动投影出对应类型的条目。
+     * - 未登录 QuayRemote 账号时，隐藏遗留的 `accountHostId` 账号条目，保留本机/SSH/手动条目。
+     */
+    fun buildVisibleConnectionEntries(
+        savedEntries: List<GatewayEntry>,
+        accountLoggedIn: Boolean,
+        accountBaseUrl: String,
+        remoteHosts: List<Host>,
+        remoteHostsLoaded: Boolean,
+    ): List<GatewayEntry> {
+        if (!accountLoggedIn) {
+            return savedEntries.filter { it.accountHostId.isBlank() }
+        }
+        if (!remoteHostsLoaded) {
+            return emptyList()
+        }
+        val cleanBase = normalizeBaseUrl(accountBaseUrl)
+        val savedByHostId = savedEntries
+            .filter { it.accountHostId.isNotBlank() }
+            .associateBy { it.accountHostId.trim().trim('/').lowercase() }
+        return filterActiveRemotes(remoteHosts).map { host ->
+            val key = host.hostId.trim().trim('/').lowercase()
+            val existing = savedByHostId[key]
+            val deviceUrl = host.entryUrl.ifBlank { host.publicUrl }.ifBlank { buildDeviceUrl(cleanBase, host) }
+            if (existing != null) {
+                val upgradedKind = if (host.normalizedAgentType.isNotBlank() && existing.kind == ConnectionKind.GATEWAY) {
+                    host.connectionKind
+                } else {
+                    existing.kind
+                }
+                val upgradedTransport = if (upgradedKind == ConnectionKind.GATEWAY) {
+                    existing.remoteTransport
+                } else {
+                    REMOTE_TRANSPORT_GATEWAY
+                }
+                existing.copy(
+                    kind = upgradedKind,
+                    name = existing.name.ifBlank { host.displayName },
+                    url = deviceUrl.ifBlank { existing.url },
+                    accountHostId = host.hostId,
+                    remoteTransport = upgradedTransport,
+                    hermesMode = if (upgradedKind == ConnectionKind.HERMES) "relay" else existing.hermesMode,
+                    hermesScreenHostId = if (upgradedKind == ConnectionKind.HERMES) {
+                        existing.hermesScreenHostId.ifBlank { host.hostId }
+                    } else {
+                        existing.hermesScreenHostId
+                    },
+                )
+            } else {
+                val kind = host.connectionKind
+                GatewayEntry(
+                    id = "remote:$key",
+                    kind = kind,
+                    name = host.displayName,
+                    url = deviceUrl,
+                    accountHostId = host.hostId,
+                    remoteTransport = if (kind == ConnectionKind.GATEWAY) "" else REMOTE_TRANSPORT_GATEWAY,
+                    hermesMode = if (kind == ConnectionKind.HERMES) "relay" else "",
+                    hermesScreenHostId = if (kind == ConnectionKind.HERMES) host.hostId else "",
+                )
+            }
+        }
     }
 
     /** `GET /api/v1/routing/hosts/{hostId}` 动态网关发现响应。 */
@@ -279,6 +399,7 @@ object QuayRemoteModels {
                     hostId = hid,
                     deviceName = h["deviceName"]?.jsonPrimitive?.content.orEmpty(),
                     label = h["label"]?.jsonPrimitive?.content.orEmpty(),
+                    agentType = h["agentType"]?.jsonPrimitive?.content.orEmpty(),
                     publicUrl = h["publicUrl"]?.jsonPrimitive?.content.orEmpty(),
                     entryUrl = h["entryUrl"]?.jsonPrimitive?.content.orEmpty(),
                     online = h["online"]?.jsonPrimitive?.content?.equals("true", ignoreCase = true) == true,

@@ -42,6 +42,9 @@ import com.dsh.remote.gateway.DshDeliverables
 import com.dsh.remote.gateway.DshSettingsSnapshot
 import com.dsh.remote.gateway.GatewayEntry
 import com.dsh.remote.gateway.GatewayRegistry
+import com.dsh.remote.gateway.hasRemoteScreenHost
+import com.dsh.remote.gateway.isGatewayRemoteTransport
+import com.dsh.remote.gateway.isHermesRelayTransport
 import com.dsh.remote.gateway.LiveSession
 import com.dsh.remote.gateway.RemoteAgentHostCallbacks
 import com.dsh.remote.gateway.RemoteAgentLiveSnapshot
@@ -195,9 +198,14 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * 账号下各宿主机远程网关服务的在线状态（key = hostId 小写）。
-     * 数据来自 QuayRemote `/api/account/hosts` 的 online 字段，而不是本机是否连着该设备。
+     * 数据来自 QuayRemote `/api/account/hosts` 的 online && !disabled 状态，而不是本机是否连着该设备。
      */
     var remoteGatewayOnline by mutableStateOf<Map<String, Boolean>>(emptyMap())
+        private set
+    /** 账号下 `/api/account/hosts` 返回的完整节点快照（供连接列表实时过滤与投影）。 */
+    var remoteAccountHosts by mutableStateOf<List<com.dsh.remote.quayremote.QuayRemoteModels.Host>>(emptyList())
+        private set
+    var remoteAccountHostsLoaded by mutableStateOf(false)
         private set
     private var remoteGatewayPollJob: Job? = null
 
@@ -209,6 +217,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         val session = quayAccountStore.load()
         if (!session.isLoggedIn) {
             remoteGatewayOnline = emptyMap()
+            remoteAccountHosts = emptyList()
+            remoteAccountHostsLoaded = false
             return
         }
         remoteGatewayPollJob = viewModelScope.launch {
@@ -216,20 +226,43 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 val current = quayAccountStore.load()
                 if (!current.isLoggedIn) {
                     remoteGatewayOnline = emptyMap()
+                    remoteAccountHosts = emptyList()
+                    remoteAccountHostsLoaded = false
                     break
                 }
                 val result = com.dsh.remote.quayremote.QuayRemoteClient(current.baseUrl)
                     .fetchHosts(current.sessionCookie)
                 if (result.ok && quayAccountSession.sessionCookie == current.sessionCookie) {
-                    val latest = result.hosts.associate {
-                        it.hostId.trim().lowercase() to it.online
-                    }
-                    if (latest != remoteGatewayOnline) remoteGatewayOnline = latest
+                    applyRemoteAccountHosts(result.hosts, current.sessionCookie)
                 }
                 delay(15_000)
             }
         }
     }
+
+    /** 同步弹窗/OAuth 回调已拿到的账号 remote 列表，避免侧栏等待额外轮询。 */
+    fun applyRemoteAccountHosts(
+        hosts: List<com.dsh.remote.quayremote.QuayRemoteModels.Host>,
+        sessionCookie: String = quayAccountSession.sessionCookie,
+    ) {
+        if (sessionCookie.isBlank() || quayAccountSession.sessionCookie != sessionCookie) return
+        remoteAccountHosts = hosts
+        remoteAccountHostsLoaded = true
+        val latest = hosts.associate {
+            it.hostId.trim().lowercase() to it.isActiveAssignedRemote
+        }
+        if (latest != remoteGatewayOnline) remoteGatewayOnline = latest
+    }
+
+    /** 连接列表实际展示的条目：已登录账号时仅显示已启动并由当前账号分配的在线 remote。 */
+    fun visibleConnectionHosts(): List<GatewayEntry> =
+        com.dsh.remote.quayremote.QuayRemoteModels.buildVisibleConnectionEntries(
+            savedEntries = registry.entries,
+            accountLoggedIn = quayAccountSession.isLoggedIn,
+            accountBaseUrl = quayAccountSession.baseUrl,
+            remoteHosts = remoteAccountHosts,
+            remoteHostsLoaded = remoteAccountHostsLoaded,
+        )
 
     /** 某台已添加设备的 DSH 远程网关服务是否在线（不表示当前 App 已连上它）。 */
     fun isRemoteGatewayOnline(entry: GatewayEntry): Boolean {
@@ -253,6 +286,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         if (next.sessionCookie != previousCookie) {
             if (next.isLoggedIn) lastReloginPromptAtMs = 0L
             remoteGatewayOnline = emptyMap()
+            remoteAccountHosts = emptyList()
+            remoteAccountHostsLoaded = false
         }
         refreshRemoteGatewayStatus()
     }
@@ -262,6 +297,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         remoteGatewayPollJob?.cancel()
         remoteGatewayPollJob = null
         remoteGatewayOnline = emptyMap()
+        remoteAccountHosts = emptyList()
+        remoteAccountHostsLoaded = false
         quayAccountSession = com.dsh.remote.quayremote.QuayRemoteAccountStore.Session()
         actionMessage = "已退出 Remote 账号"
         actionUndo = null
@@ -347,6 +384,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         IslandActionReceiver.onDismiss = { islandPublisher?.onDismissed() }
         registerNetworkMonitor(app)
         startAppUpdatePolling()
+        if (quayAccountSession.isLoggedIn) refreshRemoteGatewayStatus()
         // 后台部署完成（即便部署页面已关闭）后自动绑定并连接本机 DSH。
         viewModelScope.launch {
             LocalDshDeployManager.state.collect { st ->
@@ -1359,13 +1397,91 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             },
         )
 
-    /** 读取当前已登录 QuayRemote 账号下的宿主机列表（供 Codex / Antigravity 网关表单一键绑定）。 */
-    suspend fun loadQuayAccountHosts(): List<com.dsh.remote.quayremote.QuayRemoteModels.Host> {
+    /** 读取当前已登录 QuayRemote 账号下已启动且在线的宿主机列表（供网关表单与选择器绑定）。 */
+    suspend fun loadQuayAccountHosts(expectedAgentType: String = ""): List<com.dsh.remote.quayremote.QuayRemoteModels.Host> {
         val session = quayAccountStore.load()
-        if (!session.isLoggedIn) return emptyList()
+        if (!session.isLoggedIn) {
+            remoteAccountHosts = emptyList()
+            remoteAccountHostsLoaded = false
+            remoteGatewayOnline = emptyMap()
+            return emptyList()
+        }
         val client = com.dsh.remote.quayremote.QuayRemoteClient(baseUrl = session.baseUrl)
         val res = client.fetchHosts(session.sessionCookie)
-        return if (res.ok) res.hosts else emptyList()
+        if (res.ok && quayAccountSession.sessionCookie == session.sessionCookie) {
+            applyRemoteAccountHosts(res.hosts, session.sessionCookie)
+            return com.dsh.remote.quayremote.QuayRemoteModels.filterActiveRemotes(res.hosts, expectedAgentType)
+        }
+        return emptyList()
+    }
+
+    /**
+     * 从账号设备列表直接选中某个在线 remote：
+     * - 复用已有同 `accountHostId` 条目或按 `agentType` 创建对应类型条目；
+     * - 若目标为 Hermes 且本地尚无保存的 Hermes 账号密码，返回 false 交由 UI 弹出表单补全。
+     */
+    fun connectRemoteHost(
+        host: com.dsh.remote.quayremote.QuayRemoteModels.Host,
+        ticket: String = "",
+    ): Boolean {
+        val deviceUrl = host.entryUrl.ifBlank { host.publicUrl }.ifBlank {
+            com.dsh.remote.quayremote.QuayRemoteModels.buildDeviceUrl(getQuayBaseUrl(), host)
+        }
+        val normalizedHostId = host.hostId.trim().trim('/')
+        val existing = registry.entries.firstOrNull {
+            it.accountHostId.equals(normalizedHostId, ignoreCase = true)
+        }
+        return when (host.connectionKind) {
+            ConnectionKind.ANTIGRAVITY -> {
+                val target = if (existing != null && existing.kind == ConnectionKind.ANTIGRAVITY) {
+                    existing.copy(url = deviceUrl, remoteTransport = com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY)
+                        .also { upsert(it) }
+                } else {
+                    addAntigravity(
+                        name = host.displayName.ifBlank { normalizedHostId },
+                        remoteTransport = com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY,
+                        url = deviceUrl,
+                        accountHostId = normalizedHostId,
+                    )
+                }
+                openAntigravity(target)
+                true
+            }
+            ConnectionKind.CODEX -> {
+                val target = if (existing != null && existing.kind == ConnectionKind.CODEX) {
+                    existing.copy(url = deviceUrl, remoteTransport = com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY)
+                        .also { upsert(it) }
+                } else {
+                    addCodex(
+                        name = host.displayName.ifBlank { normalizedHostId },
+                        remoteTransport = com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY,
+                        url = deviceUrl,
+                        accountHostId = normalizedHostId,
+                    )
+                }
+                openCodex(target)
+                true
+            }
+            ConnectionKind.HERMES -> {
+                if (existing != null && existing.kind == ConnectionKind.HERMES &&
+                    existing.hermesUsername.isNotBlank() && existing.hermesPassword.isNotBlank()
+                ) {
+                    openHermes(existing)
+                    true
+                } else {
+                    false
+                }
+            }
+            else -> {
+                addGatewayWithAccountTicket(
+                    name = host.displayName.ifBlank { normalizedHostId },
+                    url = deviceUrl,
+                    ticket = ticket,
+                    accountHostId = normalizedHostId,
+                )
+                true
+            }
+        }
     }
 
     /**
@@ -1493,7 +1609,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         return entry
     }
 
-    /** 添加 Hermes Agent 远程主机（网关直连 / SSH 隧道到远端 Dashboard）。 */
+    /** 添加 Hermes Agent 远程主机（QuayRemote E2EE 中继 / 网关直连 / SSH 隧道到远端 Dashboard）。 */
     fun addHermes(
         name: String,
         mode: String,
@@ -1505,19 +1621,38 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         dashboardPort: Int = 9119,
         hermesUsername: String = "",
         hermesPassword: String = "",
+        screenHostId: String = "",
+        remoteTransport: String = com.dsh.remote.gateway.REMOTE_TRANSPORT_SSH,
+        url: String = "",
+        accountHostId: String = "",
+        connectPassword: String = "",
+        e2ePsk: String = "",
+        allowInsecureTls: Boolean = false,
     ): GatewayEntry {
-        val cleanMode = if (mode.equals("ssh", ignoreCase = true)) "ssh" else "gateway"
+        val cleanMode = when {
+            mode.equals("relay", ignoreCase = true) ||
+                remoteTransport.equals(com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY, ignoreCase = true) -> "relay"
+            mode.equals("ssh", ignoreCase = true) -> "ssh"
+            else -> "gateway"
+        }
+        val isRelay = cleanMode == "relay"
+        val extractedPsk = e2ePsk.trim().ifBlank { com.dsh.remote.gateway.extractFragmentPsk(url) }
+        val (cleanRelayUrl, _) = com.dsh.remote.gateway.normalizeGatewayUrlAndToken(url)
+        val cleanHostId = accountHostId.trim().trim('/')
         val rawUrl = gatewayUrl.trim()
         val normalizedUrl = if (cleanMode == "gateway" && rawUrl.isNotBlank()) {
             (if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) rawUrl else "http://$rawUrl")
                 .trimEnd('/')
         } else ""
+        val fallbackName = when (cleanMode) {
+            "relay" -> cleanHostId.ifBlank { cleanRelayUrl.ifBlank { "Hermes 中继" } }
+            "ssh" -> sshHost.trim()
+            else -> normalizedUrl.ifBlank { "Hermes" }
+        }
         val entry = GatewayEntry(
             id = UUID.randomUUID().toString(),
             kind = ConnectionKind.HERMES,
-            name = name.trim().ifBlank {
-                if (cleanMode == "ssh") sshHost.trim() else normalizedUrl.ifBlank { "Hermes" }
-            },
+            name = name.trim().ifBlank { fallbackName },
             hermesMode = cleanMode,
             hermesGatewayUrl = normalizedUrl,
             sshHost = if (cleanMode == "ssh") sshHost.trim() else "",
@@ -1527,6 +1662,13 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             hermesDashboardPort = dashboardPort.takeIf { it in 1..65535 } ?: 9119,
             hermesUsername = hermesUsername.trim(),
             hermesPassword = hermesPassword,
+            hermesScreenHostId = if (isRelay) cleanHostId else screenHostId.trim().trim('/'),
+            remoteTransport = if (isRelay) com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY else com.dsh.remote.gateway.REMOTE_TRANSPORT_SSH,
+            url = if (isRelay) cleanRelayUrl else "",
+            accountHostId = if (isRelay) cleanHostId else "",
+            connectPassword = if (isRelay) connectPassword else "",
+            e2ePsk = if (isRelay) extractedPsk else "",
+            allowInsecureTls = if (isRelay) allowInsecureTls else false,
         )
         upsert(entry)
         if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null) {
@@ -1542,16 +1684,32 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
      * - http(s)://… / host:port/path       → GATEWAY（本地部署版）
      * - user@host[:port] / ssh://… / host  → SSH（客户端托管隧道版）
      */
-    /** 账号免密绑定：建 Gateway 条目并带一次性票据连接（票据不持久化；仅持久化非敏感的 hostId 供重连续票）。 */
+    /** 账号免密绑定：建或复用 Gateway 条目并带一次性票据连接（票据不持久化；仅持久化非敏感的 hostId 供重连续票）。 */
     fun addGatewayWithAccountTicket(name: String, url: String, ticket: String, accountHostId: String = ""): GatewayEntry {
         val (cleanUrl, _) = normalizeGatewayUrlAndToken(url, "")
-        val entry = GatewayEntry(
-            id = UUID.randomUUID().toString(),
-            kind = ConnectionKind.GATEWAY,
-            name = name.trim().ifBlank { cleanUrl },
-            url = cleanUrl,
-            accountHostId = accountHostId.trim(),
-        )
+        val cleanHostId = accountHostId.trim().trim('/')
+        val existing = if (cleanHostId.isNotBlank()) {
+            registry.entries.firstOrNull {
+                it.kind == ConnectionKind.GATEWAY && it.accountHostId.equals(cleanHostId, ignoreCase = true)
+            }
+        } else {
+            null
+        }
+        val entry = if (existing != null) {
+            existing.copy(
+                name = name.trim().ifBlank { existing.name },
+                url = cleanUrl,
+                accountHostId = cleanHostId,
+            )
+        } else {
+            GatewayEntry(
+                id = UUID.randomUUID().toString(),
+                kind = ConnectionKind.GATEWAY,
+                name = name.trim().ifBlank { cleanUrl },
+                url = cleanUrl,
+                accountHostId = cleanHostId,
+            )
+        }
         upsert(entry)
         if (activeLive == null && activeCodexEntry == null && activeAntigravityEntry == null && activeHermesEntry == null) {
             connectAndChat(entry, freshSession = startupSessionMode == "new", accountTicket = ticket)
@@ -1750,7 +1908,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 ConnectionKind.LOCAL -> tester.testLocal(getApplication(), entry)
                 ConnectionKind.CODEX -> tester.testCodex(entry, ::createRemoteGatewaySessionProvider)
                 ConnectionKind.ANTIGRAVITY -> tester.testAntigravity(entry, ::createRemoteGatewaySessionProvider)
-                ConnectionKind.HERMES -> tester.testHermes(entry)
+                ConnectionKind.HERMES -> tester.testHermes(entry, ::createRemoteGatewaySessionProvider)
             }
             testReport = testReport + (entry.id to report)
             testing = null
@@ -3611,7 +3769,9 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         accountPollJob = null
         resetBotModeState()
         closeHostScreenWs()
+        resetHostScreenRemoteBackend()
         hostScreenInfo = null
+        hostScreenActionError = null
         accountSignOutJob?.cancel()
         accountSignOutJob = null
         accountAuthBusy = false
@@ -3720,6 +3880,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         bindRemoteIsland(entry.name.ifBlank { entry.accountHostId.ifBlank { entry.url.ifBlank { entry.sshHost } } })
         controller.setForeground(DshNotificationManager.isAppInForeground)
         controller.connect(entry)
+        refreshHostScreenState()
     }
 
     /** 进入 Antigravity 桌面/远程会话页（控制器由 ViewModel 全局托管）。 */
@@ -3751,6 +3912,7 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         bindRemoteIsland(entry.name.ifBlank { entry.accountHostId.ifBlank { entry.url.ifBlank { entry.sshHost } } })
         controller.setForeground(DshNotificationManager.isAppInForeground)
         controller.connect(entry)
+        refreshHostScreenState()
     }
 
     /** 进入 Hermes 远程会话页（页面内控制器由 Composable 生命周期托管）。 */
@@ -3773,42 +3935,51 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         connectionBannerBusy = false
         connectionBannerSuccess = false
         connectionBannerError = false
+        refreshHostScreenState()
     }
 
     /** 切换主机：不退回网关列表，直接重连目标主机并沿用启动会话策略。 */
     fun switchHost(entry: GatewayEntry, accountTicket: String = "") {
-        if (entry.kind == ConnectionKind.CODEX) {
+        val target = if (entry.id.startsWith("remote:") && entry.accountHostId.isNotBlank()) {
+            val saved = registry.entries.firstOrNull {
+                it.accountHostId.equals(entry.accountHostId, ignoreCase = true)
+            }
+            saved ?: entry.copy(id = UUID.randomUUID().toString()).also { upsert(it) }
+        } else {
+            entry
+        }
+        if (target.kind == ConnectionKind.CODEX) {
             pendingNewSessionRequest = null
             pendingHistoricalSessionId = null
             queuedComposerInput = null
             sessionNavigationGeneration++
-            openCodex(entry)
+            openCodex(target)
             return
         }
-        if (entry.kind == ConnectionKind.ANTIGRAVITY) {
+        if (target.kind == ConnectionKind.ANTIGRAVITY) {
             pendingNewSessionRequest = null
             pendingHistoricalSessionId = null
             queuedComposerInput = null
             sessionNavigationGeneration++
-            openAntigravity(entry)
+            openAntigravity(target)
             return
         }
-        if (entry.kind == ConnectionKind.HERMES) {
+        if (target.kind == ConnectionKind.HERMES) {
             pendingNewSessionRequest = null
             pendingHistoricalSessionId = null
             queuedComposerInput = null
             sessionNavigationGeneration++
-            openHermes(entry)
+            openHermes(target)
             return
         }
-        if (activeLive?.entryId == entry.id) return
+        if (activeLive?.entryId == target.id) return
         // 换主机后旧的会话导航意图失效，新主机按自己的恢复策略进入。
         pendingNewSessionRequest = null
         pendingHistoricalSessionId = null
         queuedComposerInput = null
         sessionNavigationGeneration++
         closeActiveOnly()
-        connectAndChat(entry, freshSession = startupSessionMode == "new", accountTicket = accountTicket)
+        connectAndChat(target, freshSession = startupSessionMode == "new", accountTicket = accountTicket)
     }
 
     /** 点击失败状态胶囊时重试上次设备连接。 */
@@ -3866,7 +4037,10 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 _lastEntry = normalized
                 activeEntryName = normalized.name
                 activeCodexEntry = normalized
+                closeHostScreenWs()
+                resetHostScreenRemoteBackend()
                 activeCodexController?.connect(normalized, preserveSession = true)
+                refreshHostScreenState()
             }
             return
         }
@@ -3876,7 +4050,10 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 _lastEntry = normalized
                 activeEntryName = normalized.name
                 activeAntigravityEntry = normalized
+                closeHostScreenWs()
+                resetHostScreenRemoteBackend()
                 activeAntigravityController?.connect(normalized, preserveSession = true)
+                refreshHostScreenState()
             }
             return
         }
@@ -3886,6 +4063,9 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                 _lastEntry = normalized
                 activeEntryName = normalized.name
                 activeHermesEntry = normalized
+                closeHostScreenWs()
+                resetHostScreenRemoteBackend()
+                refreshHostScreenState()
             }
             return
         }
@@ -6702,7 +6882,11 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     fun listSshKeys(): List<String> = SshKeyStore.listKeys().map { it.name }
 
     private fun upsert(entry: GatewayEntry) {
-        val others = registry.entries.filterNot { it.id == entry.id || it.name.equals(entry.name, ignoreCase = true) }
+        val others = registry.entries.filterNot { existing ->
+            existing.id == entry.id ||
+                (entry.accountHostId.isNotBlank() && existing.accountHostId.equals(entry.accountHostId, ignoreCase = true)) ||
+                (entry.accountHostId.isBlank() && existing.accountHostId.isBlank() && existing.name.equals(entry.name, ignoreCase = true))
+        }
         registry = GatewayRegistry(others + entry)
         persist()
     }
@@ -8975,8 +9159,10 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 统一经由网关系统信息接口获取宿主机实时硬件状态（CPU / 内存 / 磁盘 / 启动时间）。 */
     suspend fun fetchGatewaySystemStats(diskPath: String? = null): Result<com.dsh.remote.ui.screens.chat.DeviceSystemStats> {
-        val client = botClient() ?: return Result.failure(IllegalStateException("未连接网关"))
-        return client.fetchSystemInfo(diskPath)
+        botClient()?.let { return it.fetchSystemInfo(diskPath) }
+        val remote = hostScreenRemoteBackend()
+            ?: return Result.failure(IllegalStateException("当前连接未绑定 acdRemote 网关，无法读取主机信息"))
+        return remote.fetchHostSystemStats(diskPath)
     }
 
     /** 到网关的纯网络往返延迟（毫秒），失败返回 null。 */
@@ -9058,6 +9244,9 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     private val hostScreenClientId: String = "android_${java.util.UUID.randomUUID().toString().take(8)}"
     @Volatile private var hostScreenWsStream: com.dsh.remote.gateway.HostScreenWsStream? = null
     @Volatile private var hostScreenSurface: android.view.Surface? = null
+    @Volatile private var hostScreenRemoteBackend: com.dsh.remote.gateway.RemoteGatewayHostScreen? = null
+    @Volatile private var hostScreenRemoteBackendKey: String = ""
+    @Volatile private var hostScreenOpenJob: Job? = null
 
     var hostScreenInfo by mutableStateOf<BotModeModels.HostScreenInfo?>(null)
         private set
@@ -9083,6 +9272,79 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var hostScreenActionError by mutableStateOf<String?>(null)
         private set
+
+    /** 当前活跃连接是否具备远程屏幕后端（DSH 全模式 / Codex、Antigravity 网关模式 / 绑定 acdRemote 的 Hermes）。 */
+    fun supportsHostScreenForActive(): Boolean = activeLive != null || remoteHostScreenEntry() != null
+
+    private fun remoteHostScreenEntry(): GatewayEntry? {
+        if (activeLive != null) return null
+        val entry = when {
+            activeCodexEntry != null -> activeCodexEntry
+            activeAntigravityEntry != null -> activeAntigravityEntry
+            activeHermesEntry != null -> activeHermesEntry
+            else -> null
+        } ?: return null
+        return entry.takeIf { it.hasRemoteScreenHost() }
+    }
+
+    private fun hostScreenTransportKey(entry: GatewayEntry): String = listOf(
+        entry.id,
+        entry.kind.name,
+        entry.remoteTransport,
+        entry.accountHostId,
+        entry.url,
+        entry.connectPassword,
+        entry.e2ePsk,
+        entry.allowInsecureTls.toString(),
+        entry.hermesScreenHostId,
+    ).joinToString("|")
+
+    @Synchronized
+    private fun hostScreenRemoteBackend(): com.dsh.remote.gateway.RemoteGatewayHostScreen? {
+        val entry = remoteHostScreenEntry() ?: run {
+            resetHostScreenRemoteBackend()
+            return null
+        }
+        val key = hostScreenTransportKey(entry)
+        hostScreenRemoteBackend?.let { if (hostScreenRemoteBackendKey == key) return it }
+        resetHostScreenRemoteBackend()
+        val isHermesRelay = entry.isHermesRelayTransport()
+        val screenEntry = if (entry.kind == ConnectionKind.HERMES && !isHermesRelay) entry.copy(
+            remoteTransport = com.dsh.remote.gateway.REMOTE_TRANSPORT_GATEWAY,
+            accountHostId = entry.hermesScreenHostId.trim().trim('/'),
+            // Hermes 直连/SSH 聊天仍走 Dashboard；屏幕仅绑定 acdRemote 设备，统一由账号票据寻路。
+            url = "",
+            connectPassword = "",
+            e2ePsk = "",
+            allowInsecureTls = false,
+        ) else entry
+        val provider = com.dsh.remote.gateway.RemoteGatewaySessionProvider(
+            entry = screenEntry,
+            context = getApplication(),
+            accountStore = quayAccountStore,
+            identityPinStore = com.dsh.remote.net.HostIdentityPinStore.forContext(getApplication()),
+            onPskRenewed = { newPsk ->
+                if (entry.kind != ConnectionKind.HERMES || isHermesRelay) {
+                    viewModelScope.launch {
+                        val latest = registry.entries.firstOrNull { it.id == entry.id } ?: entry
+                        if (latest.e2ePsk != newPsk) upsert(latest.copy(e2ePsk = newPsk))
+                    }
+                }
+            },
+        )
+        val backend = com.dsh.remote.gateway.RemoteGatewayHostScreen(provider)
+        hostScreenRemoteBackend = backend
+        hostScreenRemoteBackendKey = key
+        return backend
+    }
+
+    private fun resetHostScreenRemoteBackend() {
+        hostScreenOpenJob?.cancel()
+        hostScreenOpenJob = null
+        hostScreenRemoteBackend?.close()
+        hostScreenRemoteBackend = null
+        hostScreenRemoteBackendKey = ""
+    }
 
     fun onAppForegroundChanged(inForeground: Boolean) {
         appInForeground = inForeground
@@ -9135,24 +9397,44 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshHostScreenState() {
-        val client = botClient() ?: return
+        val client = botClient()
+        val remote = if (client == null) hostScreenRemoteBackend() else null
+        if (client == null && remote == null) {
+            if (activeCodexEntry != null || activeAntigravityEntry != null || activeHermesEntry != null) {
+                hostScreenActionError = "当前连接未绑定 acdRemote 远程屏幕"
+            }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            client.fetchHostScreenState().onSuccess { info ->
+            val res = if (client != null) client.fetchHostScreenState() else remote!!.fetchHostScreenState()
+            res.onSuccess { info ->
                 withContext(Dispatchers.Main) {
                     hostScreenInfo = info
                     hostScreenActionError = null
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    hostScreenActionError = err.message ?: "读取主屏幕状态失败"
                 }
             }
         }
     }
 
     fun setHostScreenEnabled(enabled: Boolean) {
-        val client = botClient() ?: return
+        val client = botClient()
+        val remote = if (client == null) hostScreenRemoteBackend() else null
+        if (client == null && remote == null) {
+            if (activeCodexEntry != null || activeAntigravityEntry != null || activeHermesEntry != null) {
+                hostScreenActionError = "当前连接未绑定 acdRemote 远程屏幕"
+            }
+            return
+        }
         if (hostScreenToggleBusy) return
         hostScreenToggleBusy = true
         hostScreenActionError = null
         viewModelScope.launch(Dispatchers.IO) {
-            client.setHostScreenEnabled(enabled)
+            val res = if (client != null) client.setHostScreenEnabled(enabled) else remote!!.setHostScreenEnabled(enabled)
+            res
                 .onSuccess { info ->
                     withContext(Dispatchers.Main) {
                         hostScreenInfo = info
@@ -9204,7 +9486,6 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openHostScreenWs() {
-        val client = botClient() ?: return
         val now = System.currentTimeMillis()
         hostScreenStreamRequested = true
         hostScreenLastActiveAtMs = now
@@ -9219,14 +9500,43 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             existing.close()
             hostScreenWsStream = null
         }
-        val stream = client.openHostScreenWs(
-            clientId = hostScreenClientId,
-            onStateChange = { next ->
-                viewModelScope.launch(Dispatchers.Main) {
-                    if (hostScreenStreamState != next) hostScreenStreamState = next
+        fun onState(next: com.dsh.remote.gateway.HostScreenStreamState) {
+            viewModelScope.launch(Dispatchers.Main) {
+                if (hostScreenStreamState != next) hostScreenStreamState = next
+            }
+        }
+        val client = botClient()
+        if (client != null) {
+            adoptHostScreenStream(client.openHostScreenWs(clientId = hostScreenClientId, onStateChange = ::onState))
+            return
+        }
+        val remote = hostScreenRemoteBackend() ?: return
+        hostScreenOpenJob?.cancel()
+        hostScreenOpenJob = viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                remote.openHostScreenWs(
+                    clientId = hostScreenClientId,
+                    label = android.os.Build.MODEL ?: "Android",
+                    onStateChange = ::onState,
+                )
+            }.onSuccess { stream ->
+                withContext(Dispatchers.Main) {
+                    if (!hostScreenStreamRequested) {
+                        stream.close()
+                        return@withContext
+                    }
+                    hostScreenWsStream?.close()
+                    adoptHostScreenStream(stream)
                 }
-            },
-        )
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    hostScreenActionError = err.message ?: "打开主屏幕流失败"
+                }
+            }
+        }
+    }
+
+    private fun adoptHostScreenStream(stream: com.dsh.remote.gateway.HostScreenWsStream) {
         hostScreenWsStream = stream
         hostScreenFlowJob?.cancel()
         hostScreenFlowJob = viewModelScope.launch(Dispatchers.Default) {
@@ -9239,6 +9549,8 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeHostScreenWs() {
+        hostScreenOpenJob?.cancel()
+        hostScreenOpenJob = null
         hostScreenIdleWatchJob?.cancel()
         hostScreenIdleWatchJob = null
         hostScreenFlowJob?.cancel()
@@ -9272,9 +9584,20 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             stream.requestTakeover(force = force)
             return
         }
-        val client = botClient() ?: return
+        val client = botClient()
+        val remote = if (client == null) hostScreenRemoteBackend() else null
+        if (client == null && remote == null) return
         viewModelScope.launch(Dispatchers.IO) {
-            client.takeoverHostScreen(hostScreenClientId, force = force)
+            val res = if (client != null) {
+                client.takeoverHostScreen(hostScreenClientId, force = force)
+            } else {
+                remote!!.takeoverHostScreen(
+                    clientId = hostScreenClientId,
+                    label = android.os.Build.MODEL ?: "Android",
+                    force = force,
+                )
+            }
+            res
                 .onSuccess { info ->
                     withContext(Dispatchers.Main) {
                         hostScreenInfo = info
@@ -9293,6 +9616,10 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                                 conflictHolderLabel = err.message ?: "其他端",
                             )
                         }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            hostScreenActionError = err.message ?: "接管主屏幕失败"
+                        }
                     }
                 }
         }
@@ -9304,9 +9631,16 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
             stream.releaseTakeover()
             return
         }
-        val client = botClient() ?: return
+        val client = botClient()
+        val remote = if (client == null) hostScreenRemoteBackend() else null
+        if (client == null && remote == null) return
         viewModelScope.launch(Dispatchers.IO) {
-            client.releaseHostScreen(hostScreenClientId).onSuccess { info ->
+            val res = if (client != null) {
+                client.releaseHostScreen(hostScreenClientId)
+            } else {
+                remote!!.releaseHostScreen(hostScreenClientId)
+            }
+            res.onSuccess { info ->
                     withContext(Dispatchers.Main) {
                         hostScreenInfo = info
                         val next = hostScreenStreamState.copy(
@@ -9316,6 +9650,39 @@ class GatewayViewModel(app: Application) : AndroidViewModel(app) {
                         )
                         hostScreenStreamState = next
                     }
+            }
+        }
+    }
+
+    /**
+     * 非 DSH 会话页点击「显示屏幕」时调用：读取状态 → 必要时开启 acdRemote 主屏共享 →
+     * 建立屏幕流并恢复播放。DSH 页面沿用原有 PiP 快捷路径。
+     */
+    fun prepareHostScreenForViewing() {
+        if (!supportsHostScreenForActive()) return
+        val client = botClient()
+        val remote = if (client == null) hostScreenRemoteBackend() else null
+        if (client == null && remote == null) return
+        hostScreenActionError = null
+        viewModelScope.launch(Dispatchers.IO) {
+            var info = runCatching {
+                if (client != null) client.fetchHostScreenState().getOrThrow()
+                else remote!!.fetchHostScreenState().getOrThrow()
+            }.getOrNull()
+            if (info?.enabled != true) {
+                val enabled = runCatching {
+                    if (client != null) client.setHostScreenEnabled(true).getOrThrow()
+                    else remote!!.setHostScreenEnabled(true).getOrThrow()
+                }.getOrNull()
+                if (enabled != null) info = enabled
+            }
+            withContext(Dispatchers.Main) {
+                if (info != null) hostScreenInfo = info
+                hostScreenStreamRequested = true
+                hostScreenLastActiveAtMs = System.currentTimeMillis()
+                hostScreenPausedSinceMs = 0L
+                openHostScreenWs()
+                setHostScreenStreamPaused(false)
             }
         }
     }

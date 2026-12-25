@@ -334,4 +334,135 @@ class AntigravityConnectProtocolTest {
         assertTrue(buf.applyAgentStateUpdate(frame3))
         assertEquals(1, buf.toSnapshot().steps.size)
     }
+
+    @Test
+    fun `AntigravityTrajectoryBuffer backfills sparse holes without overwriting newer stream steps and preserves stepIndices`() {
+        val buf = AntigravityTrajectoryBuffer("cas-sparse")
+        // 首帧仅收到稀疏增量 index=2（前段 0、1 为空洞）
+        val sparseFrame = buildJsonObject {
+            put("update", buildJsonObject {
+                put("status", "CASCADE_RUN_STATUS_RUNNING")
+                put("mainTrajectoryUpdate", buildJsonObject {
+                    put("stepsUpdate", buildJsonObject {
+                        put("indices", buildJsonArray { add(JsonPrimitive(2)) })
+                        put("steps", buildJsonArray {
+                            add(buildJsonObject {
+                                put("status", "CORTEX_STEP_STATUS_RUNNING")
+                                put("plannerResponse", buildJsonObject { put("response", "最新流式内容") })
+                            })
+                        })
+                        put("totalLength", 3)
+                    })
+                })
+            })
+        }
+        assertTrue(buf.applyAgentStateUpdate(sparseFrame))
+        assertTrue(buf.hasGaps())
+        assertEquals(2, buf.firstRunningStepIndex())
+        val partialSnap = buf.toSnapshot()
+        assertEquals(listOf(2), partialSnap.stepIndices)
+        assertEquals(2, parseCascadeTrajectorySteps(partialSnap).messages.single().stepIndex)
+
+        // 随后 GetCascadeTrajectory 补底：应填满 0、1 空洞，且保留 index=2 的较新流式内容
+        val fullSnap = AntigravityConnectClient.TrajectorySnapshot(
+            cascadeId = "cas-sparse",
+            trajectoryId = "traj-sparse",
+            status = "CASCADE_RUN_STATUS_RUNNING",
+            steps = listOf(
+                buildJsonObject {
+                    put("status", "CORTEX_STEP_STATUS_DONE")
+                    put("userInput", buildJsonObject {
+                        put("items", buildJsonArray { add(buildJsonObject { put("text", "你好") }) })
+                    })
+                },
+                buildJsonObject {
+                    put("status", "CORTEX_STEP_STATUS_DONE")
+                    put("viewFile", buildJsonObject { put("absolutePathUri", "file:///tmp/a.kt") })
+                },
+                buildJsonObject {
+                    put("status", "CORTEX_STEP_STATUS_RUNNING")
+                    put("plannerResponse", buildJsonObject { put("response", "较旧快照内容") })
+                },
+            ),
+            numTotalSteps = 3,
+        )
+        assertTrue(buf.seed(fullSnap, overwriteExisting = false))
+        assertFalse(buf.hasGaps())
+        val merged = buf.toSnapshot()
+        assertEquals(3, merged.steps.size)
+        assertEquals(listOf(0, 1, 2), merged.stepIndices)
+        assertEquals("最新流式内容", merged.steps[2].agsObj("plannerResponse")?.agsStr("response"))
+
+        // 仅推送 fullyIdle=true 且不带 status 字段时，必须清除先前的 RUNNING 状态
+        val idleOnlyFrame = buildJsonObject {
+            put("update", buildJsonObject {
+                put("mainTrajectoryUpdate", buildJsonObject {
+                    put("fullyIdle", true)
+                })
+            })
+        }
+        assertTrue(buf.applyAgentStateUpdate(idleOnlyFrame))
+        assertEquals("CASCADE_RUN_STATUS_IDLE", buf.toSnapshot().status)
+    }
+
+    @Test
+    fun `parseCascadeTrajectorySteps maps modern tool steps taskBoundary and generic fallback`() {
+        val steps = listOf(
+            buildJsonObject {
+                put("status", "CORTEX_STEP_STATUS_RUNNING")
+                put("taskBoundary", buildJsonObject {
+                    put("taskName", "校验 Hermes 契约并重新打包 Release APK")
+                    put("taskStatus", "正在打包")
+                    put("steps", buildJsonArray {
+                        add(buildJsonObject { put("title", "校验契约"); put("status", "done") })
+                        add(buildJsonObject { put("title", "重新打包"); put("status", "in_progress") })
+                    })
+                })
+            },
+            buildJsonObject {
+                put("status", "CORTEX_STEP_STATUS_DONE")
+                put("replaceFileContent", buildJsonObject {
+                    put("targetFile", "/tmp/HermesClient.kt")
+                    put("instruction", "修复发送帧")
+                })
+            },
+            buildJsonObject {
+                put("status", "CORTEX_STEP_STATUS_DONE")
+                put("commandStatus", buildJsonObject {
+                    put("commandId", "cmd-1")
+                    put("status", "DONE")
+                    put("output", "BUILD SUCCESSFUL")
+                })
+            },
+            buildJsonObject {
+                put("status", "CORTEX_STEP_STATUS_DONE")
+                put("type", "CORTEX_STEP_TYPE_CUSTOM_ANALYZER")
+                put("customAnalyzer", buildJsonObject {
+                    put("description", "分析协议差异")
+                })
+            },
+        )
+        val parsed = parseCascadeTrajectorySteps(
+            AntigravityConnectClient.TrajectorySnapshot(
+                cascadeId = "cas-modern",
+                trajectoryId = "traj-modern",
+                status = "CASCADE_RUN_STATUS_RUNNING",
+                steps = steps,
+                numTotalSteps = steps.size,
+                stepIndices = listOf(10, 11, 12, 13),
+            ),
+        )
+        assertEquals(4, parsed.messages.size)
+        assertEquals("update_goal", parsed.messages[0].toolName)
+        assertEquals(10, parsed.messages[0].stepIndex)
+        assertEquals("edit", parsed.messages[1].toolName)
+        assertEquals("/tmp/HermesClient.kt", parsed.messages[1].detail)
+        assertEquals("exec_command", parsed.messages[2].toolName)
+        assertEquals("BUILD SUCCESSFUL", parsed.messages[2].text)
+        assertEquals("customAnalyzer", parsed.messages[3].toolName)
+        assertEquals("分析协议差异", parsed.messages[3].detail)
+        assertEquals(2, parsed.todos.size)
+        assertEquals("completed", parsed.todos[0].status)
+        assertEquals("in_progress", parsed.todos[1].status)
+    }
 }

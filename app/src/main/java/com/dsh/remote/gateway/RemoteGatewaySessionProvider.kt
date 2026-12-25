@@ -61,6 +61,16 @@ data class AgentGatewayCapabilities(
     val codexAvailable: Boolean = false,
     val codexTransportMode: String = "",
     val codexDaemonReused: Boolean = false,
+    val hermesAvailable: Boolean = false,
+    val hermesRunning: Boolean = false,
+    val hermesTransportMode: String = "",
+    val hermesCodeVersion: String = "",
+    val hermesAuthMode: String = "",
+    val hermesAuthConfigured: Boolean = false,
+    val hermesUsername: String = "",
+    val hostScreenAvailable: Boolean = false,
+    val hostScreenEnabled: Boolean = false,
+    val virtualScreenAvailable: Boolean = false,
     val dshAvailable: Boolean = false,
 )
 
@@ -361,12 +371,16 @@ class RemoteGatewaySessionProvider(
         jsonBody: String? = null,
         bulk: Boolean = false,
         readTimeoutMs: Long = 35_000L,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): HttpResult = withContext(Dispatchers.IO) {
         val conn = connect()
         val normalizedPath = if (pathAndQuery.startsWith("/")) pathAndQuery else "/$pathAndQuery"
         val reqBuilder = Request.Builder()
             .url("${conn.baseUrl}$normalizedPath")
             .header("Accept", "application/json")
+        for ((k, v) in extraHeaders) {
+            if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k, v)
+        }
         if (bulk) {
             reqBuilder.header(E2eHttpInterceptor.HEADER_BULK_TRANSFER, "1")
         }
@@ -397,35 +411,22 @@ class RemoteGatewaySessionProvider(
         }
         val obj = runCatching { json.parseToJsonElement(res.bodyText).jsonObject }.getOrNull()
             ?: throw IOException("宿主机能力响应格式无效")
-        val agy = obj["antigravity"] as? JsonObject
-        val codex = obj["codex"] as? JsonObject
-        return AgentGatewayCapabilities(
-            protocolVersion = obj["protocolVersion"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 1,
-            platform = obj["platform"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            home = obj["home"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            ptyMode = obj["ptyMode"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "pty" },
-            antigravityAvailable = agy?.get("available")?.jsonPrimitive?.booleanOrNull == true,
-            antigravityRunning = agy?.get("running")?.jsonPrimitive?.booleanOrNull == true,
-            antigravityTransportMode = agy?.get("transportMode")?.jsonPrimitive?.contentOrNull.orEmpty(),
-            antigravityLsVersion = agy?.get("lsVersion")?.jsonPrimitive?.contentOrNull.orEmpty(),
-            codexAvailable = codex?.get("available")?.jsonPrimitive?.booleanOrNull == true,
-            codexTransportMode = codex?.get("transportMode")?.jsonPrimitive?.contentOrNull.orEmpty(),
-            codexDaemonReused = codex?.get("daemonReused")?.jsonPrimitive?.booleanOrNull == true,
-            dshAvailable = obj["dshAvailable"]?.jsonPrimitive?.booleanOrNull == true,
-        )
+        return parseAgentGatewayCapabilities(obj)
     }
 
-    /** 打开一条端到端加密业务 WebSocket（如 `/__agent/codex/rpc`、`/ __agent/antigravity/stream`、`/__agent/pty`）。 */
+    /** 打开一条端到端加密业务 WebSocket（如 `/__agent/codex/rpc`、`/__agent/antigravity/stream`、`/__agent/hermes/api/ws`、`/__agent/pty`）。 */
     suspend fun openWebSocket(
         targetPathAndQuery: String,
         listener: E2eWebSocket.Listener,
         compress: Boolean = true,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): E2eWebSocket {
         val conn = connect()
         val ws = E2eWebSocket(
             client = conn.wsClient,
             e2eSession = conn.e2eSession,
             targetPathAndQuery = targetPathAndQuery,
+            extraHeaders = extraHeaders,
             listener = listener,
             compress = compress,
         )
@@ -677,6 +678,37 @@ class RemoteGatewaySessionProvider(
     }
 
     companion object {
+        internal fun parseAgentGatewayCapabilities(obj: JsonObject): AgentGatewayCapabilities {
+            val agy = obj["antigravity"] as? JsonObject
+            val codex = obj["codex"] as? JsonObject
+            val hermes = obj["hermes"] as? JsonObject
+            val screens = obj["screens"] as? JsonObject
+            return AgentGatewayCapabilities(
+                protocolVersion = obj["protocolVersion"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 1,
+                platform = obj["platform"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                home = obj["home"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                ptyMode = obj["ptyMode"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "pty" },
+                antigravityAvailable = agy?.get("available")?.jsonPrimitive?.booleanOrNull == true,
+                antigravityRunning = agy?.get("running")?.jsonPrimitive?.booleanOrNull == true,
+                antigravityTransportMode = agy?.get("transportMode")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                antigravityLsVersion = agy?.get("lsVersion")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                codexAvailable = codex?.get("available")?.jsonPrimitive?.booleanOrNull == true,
+                codexTransportMode = codex?.get("transportMode")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                codexDaemonReused = codex?.get("daemonReused")?.jsonPrimitive?.booleanOrNull == true,
+                hermesAvailable = hermes?.get("available")?.jsonPrimitive?.booleanOrNull == true,
+                hermesRunning = hermes?.get("running")?.jsonPrimitive?.booleanOrNull == true,
+                hermesTransportMode = hermes?.get("transportMode")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                hermesCodeVersion = hermes?.get("codeVersion")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                hermesAuthMode = hermes?.get("authMode")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                hermesAuthConfigured = hermes?.get("authConfigured")?.jsonPrimitive?.booleanOrNull == true,
+                hermesUsername = hermes?.get("username")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                hostScreenAvailable = screens?.get("hostScreen")?.jsonPrimitive?.booleanOrNull == true,
+                hostScreenEnabled = screens?.get("hostScreenEnabled")?.jsonPrimitive?.booleanOrNull == true,
+                virtualScreenAvailable = screens?.get("virtualScreen")?.jsonPrimitive?.booleanOrNull == true,
+                dshAvailable = obj["dshAvailable"]?.jsonPrimitive?.booleanOrNull == true,
+            )
+        }
+
         /** 同时兼容 POSIX `/a/b/c` 与 Windows `C:\Users\alice`、`__drives__` 盘符视图的面包屑。 */
         internal fun buildCrossPlatformCrumbs(path: String): List<LiveSession.HostDirectoryCrumb> {
             val p = path.trim()

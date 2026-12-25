@@ -139,7 +139,7 @@ fun AddHostMenu(
             AddHostMenuItem(
                 icon = Icons.Filled.Cloud,
                 title = "Hermes Agent",
-                subtitle = "网关直连或 SSH 隧道连接 Hermes Dashboard，复用统一聊天页",
+                subtitle = "QuayRemote 中继（E2EE）、直连或 SSH 隧道连接 Hermes，沿用账号密码认证",
                 onClick = onHermes,
                 brand = AgentBrand.HERMES,
             )

@@ -240,29 +240,55 @@ class ConnectionTester {
         }
     }
 
-    /** Hermes Agent：SSH/直连 → Dashboard 密码登录 + WS ticket → `/api/ws` JSON-RPC → session.list。 */
-    suspend fun testHermes(entry: GatewayEntry): TestReport = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    /** Hermes Agent：支持 QuayRemote E2EE 网关 4 腿诊断，以及直连/SSH Dashboard 3 腿诊断。 */
+    suspend fun testHermes(
+        entry: GatewayEntry,
+        gatewayProviderFactory: ((GatewayEntry) -> RemoteGatewaySessionProvider)? = null,
+    ): TestReport = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val legs = mutableListOf<Leg>()
-        val client = HermesClient(entry, object : HermesClient.Listener {
-            override fun onEvent(type: String, sessionId: String, payload: JsonObject?, params: JsonObject) {}
-            override fun onServerRequest(requestId: JsonElement, method: String, params: JsonObject) {}
-            override fun onDisconnected(reason: String) {}
-        })
+        val isRelay = entry.isHermesRelayTransport()
+        val client = HermesClient(
+            entry = entry,
+            listener = object : HermesClient.Listener {
+                override fun onEvent(type: String, sessionId: String, payload: JsonObject?, params: JsonObject) {}
+                override fun onServerRequest(requestId: JsonElement, method: String, params: JsonObject) {}
+                override fun onDisconnected(reason: String) {}
+            },
+            gatewayProviderFactory = gatewayProviderFactory,
+        )
+        var lastProgress = HermesClient.ConnectProgress()
         try {
-            client.connect()
-            legs += Leg.Step(
-                if (entry.hermesMode == "ssh") "SSH 隧道" else "网关连接",
-                true,
-                if (entry.hermesMode == "ssh") {
-                    "${entry.sshHost} → ${entry.hermesDashboardHost.ifBlank { "127.0.0.1" }}:${entry.hermesDashboardPort}"
-                } else entry.hermesGatewayUrl,
-            )
-            legs += Leg.Step("登录与 WebSocket", true, "密码登录 + ws-ticket + /api/ws 握手成功")
-            val sessions = client.listSessions()
-            legs += Leg.Step("会话列表", true, "读取到 ${sessions.size} 个 Hermes 会话")
+            val info = client.connect { p -> lastProgress = p }
+            if (isRelay) {
+                legs += Leg.Step("1. 网关路由与 E2EE 握手", true, lastProgress.tunnelDetail.ifBlank { info.routeLabel })
+                legs += Leg.Step("2. 宿主机 Hermes 探测", true, lastProgress.discoveryDetail.ifBlank { info.transportMode })
+                legs += Leg.Step("3. Hermes 账号验证与 WS 隧道", true, lastProgress.wsDetail.ifBlank { "密码登录 + ws-ticket + /api/ws 握手成功" })
+                val sessions = runCatching { client.listAllSessionsRest() }
+                    .recoverCatching { client.listSessions() }
+                    .getOrThrow()
+                legs += Leg.Step("4. 会话列表", true, "读取到 ${sessions.size} 个 Hermes 会话")
+            } else {
+                legs += Leg.Step(
+                    if (entry.hermesMode == "ssh") "SSH 隧道" else "网关连接",
+                    true,
+                    if (entry.hermesMode == "ssh") {
+                        "${entry.sshHost} → ${entry.hermesDashboardHost.ifBlank { "127.0.0.1" }}:${entry.hermesDashboardPort}"
+                    } else entry.hermesGatewayUrl,
+                )
+                legs += Leg.Step("登录与 WebSocket", true, "密码登录 + ws-ticket + /api/ws 握手成功")
+                val sessions = client.listSessions()
+                legs += Leg.Step("会话列表", true, "读取到 ${sessions.size} 个 Hermes 会话")
+            }
             TestReport(legs, true).also { _lastReport.value = it }
         } catch (e: Exception) {
-            legs += Leg.Step("Hermes 连接", false, e.message ?: e.javaClass.simpleName)
+            if (isRelay) {
+                if (lastProgress.tunnelDetail.isNotBlank()) legs += Leg.Step("1. 网关路由与 E2EE 握手", true, lastProgress.tunnelDetail)
+                if (lastProgress.discoveryDetail.isNotBlank()) legs += Leg.Step("2. 宿主机 Hermes 探测", true, lastProgress.discoveryDetail)
+                if (lastProgress.authDetail.isNotBlank()) legs += Leg.Step("3. Hermes 账号验证", true, lastProgress.authDetail)
+                legs += Leg.Step("诊断失败", false, e.message ?: e.javaClass.simpleName)
+            } else {
+                legs += Leg.Step("Hermes 连接", false, e.message ?: e.javaClass.simpleName)
+            }
             TestReport(legs, false).also { _lastReport.value = it }
         } finally {
             client.close()

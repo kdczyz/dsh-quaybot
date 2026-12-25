@@ -119,10 +119,34 @@ class TranscriptViewModeTest {
     }
 
     @Test
-    fun `all mode never collapses while hidden collapses immediately and partial keeps its window`() {
+    fun `all mode never collapses while hidden collapses immediately and partial closes with formal text`() {
         val mode = DshChatModel.TranscriptViewMode
         assertFalse(mode.collapsesToSummary("all", "all", "completion", true, true, false, false))
-        assertFalse(mode.collapsesToSummary("partial", "all", "completion", true, true, false, false))
+        assertTrue(mode.collapsesToSummary("partial", "all", "completion", true, true, false, false))
+        assertFalse(mode.collapsesToSummary("partial", "all", "completion", false, true, true, false))
+        assertTrue(
+            mode.collapsesToSummary(
+                "partial", "all", "completion", true, true, true, false,
+                followedByFormalText = true,
+            ),
+        )
+        assertFalse(
+            mode.collapsesToSummary(
+                "partial", "all", "completion", true, true, true, true,
+                followedByFormalText = true,
+            ),
+        )
+        assertFalse(
+            mode.collapsesToSummary(
+                "partial", "all", "next-input", true, true, true, false,
+            ),
+        )
+        assertTrue(
+            mode.collapsesToSummary(
+                "partial", "all", "next-input", true, true, true, false,
+                followedByFormalText = true,
+            ),
+        )
         assertTrue(mode.collapsesToSummary("hidden", "all", "completion", true, true, false, false))
         assertTrue(mode.collapsesToSummary("hidden", "all", "completion", false, true, true, false))
         assertFalse(mode.collapsesToSummary("hidden", "all", "completion", false, true, true, true))

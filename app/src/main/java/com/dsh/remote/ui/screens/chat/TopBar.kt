@@ -198,6 +198,8 @@ internal fun ReplicaTopBar(
     onSessionRename: (String) -> Unit = {},
     onSessionArchive: () -> Unit = {},
     onOpenFiles: () -> Unit = {},
+    onOpenTerminal: (() -> Unit)? = null,
+    onOpenArtifacts: (() -> Unit)? = null,
     onShowScreen: () -> Unit = {},
 ) {
     // 重命名弹窗状态放在顶栏作用域：菜单行和弹窗都在这里，避免局部 lambda 状态作用域错位
@@ -379,6 +381,24 @@ internal fun ReplicaTopBar(
                                 onOpenFiles()
                             },
                         )
+                        if (onOpenTerminal != null) {
+                            DropdownMenuItem(
+                                text = { Text("终端", color = TextWhite, fontSize = 14.sp) },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    onOpenTerminal.invoke()
+                                },
+                            )
+                        }
+                        if (onOpenArtifacts != null) {
+                            DropdownMenuItem(
+                                text = { Text("产物", color = TextWhite, fontSize = 14.sp) },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    onOpenArtifacts.invoke()
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("显示屏幕", color = TextWhite, fontSize = 14.sp) },
                             leadingIcon = {

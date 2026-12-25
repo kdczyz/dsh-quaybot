@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.dsh.remote.quayremote.QuayRemoteAccountStore
 import com.dsh.remote.quayremote.QuayRemoteClient
 import com.dsh.remote.quayremote.QuayRemoteModels
+import com.dsh.remote.ui.screens.chat.AgentBrandMark
 import com.dsh.remote.ui.screens.chat.BorderLight
 import com.dsh.remote.ui.screens.chat.ChipBg
 import com.dsh.remote.ui.screens.chat.DshTheme
@@ -56,6 +57,7 @@ import com.dsh.remote.ui.screens.chat.LinkBlue
 import com.dsh.remote.ui.screens.chat.SurfaceWhite
 import com.dsh.remote.ui.screens.chat.TextGray
 import com.dsh.remote.ui.screens.chat.TextWhite
+import com.dsh.remote.ui.screens.chat.toAgentBrand
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -148,9 +150,9 @@ fun QuayRemoteLoginDialog(
         showPassword = false
     }
 
-    /** 设备列表按在线优先排序，保证「第一台」总是当前可用的设备。 */
+    /** 只展示当前已启动并在线的 remote 节点（`online && !disabled`）。 */
     fun sortHosts(list: List<QuayRemoteModels.Host>): List<QuayRemoteModels.Host> =
-        list.sortedWith(compareByDescending<QuayRemoteModels.Host> { it.online }.thenBy { it.displayName })
+        QuayRemoteModels.filterActiveRemotes(list)
 
     /**
      * 账号下只有一台设备时免手动选择：直接换短期票据并连接。
@@ -181,10 +183,12 @@ fun QuayRemoteLoginDialog(
         val result = client.fetchHosts(cookie)
         busy = false
         if (result.ok) {
-            hosts = sortHosts(result.hosts)
-            setNotice(if (result.hosts.isEmpty()) "该账号下暂无设备，请先在网页端添加宿主机。" else "")
+            vm?.applyRemoteAccountHosts(result.hosts, cookie)
+            val activeHosts = sortHosts(result.hosts)
+            hosts = activeHosts
+            setNotice(if (activeHosts.isEmpty()) "暂无已启动的 remote 节点，请先在电脑启动并登录对应 Agent。" else "")
             loggedIn = true
-            if (result.hosts.size == 1) autoConnectSingleHost()
+            if (activeHosts.size == 1) autoConnectSingleHost()
             return true
         }
         if (result.error?.contains("会话", ignoreCase = true) == true ||
@@ -207,11 +211,13 @@ fun QuayRemoteLoginDialog(
         deletingHost = ""
         if (result.ok) {
             // 新接口返回剩余设备；旧 revoke 回退成功但列表拉取失败时，至少把当前行从本地列表移除。
-            hosts = if (result.hosts.isNotEmpty()) {
+            val remaining = if (result.hosts.isNotEmpty() || hosts.size <= 1) {
                 result.hosts
             } else {
                 hosts.filterNot { it.hostId.equals(target.hostId, ignoreCase = true) }
             }
+            vm?.applyRemoteAccountHosts(remaining, sessionCookie)
+            hosts = sortHosts(remaining)
             setNotice("")
             vm?.refreshRemoteGatewayStatus()
             onSessionChanged()
@@ -337,15 +343,17 @@ fun QuayRemoteLoginDialog(
                         ),
                     )
                     vm?.refreshQuayAccountSession()
+                    vm?.applyRemoteAccountHosts(result.hosts, cookie)
                     onSessionChanged()
                     sessionCookie = cookie
-                    hosts = sortHosts(result.hosts)
+                    val activeHosts = sortHosts(result.hosts)
+                    hosts = activeHosts
                     password = ""
                     code = ""
                     loggedIn = true
-                    setNotice(if (result.hosts.isEmpty()) "该账号下暂无设备，请先在网页端添加宿主机。" else "")
+                    setNotice(if (activeHosts.isEmpty()) "暂无已启动的 remote 节点，请先在电脑启动并登录对应 Agent。" else "")
                     busy = false
-                    if (result.hosts.size == 1) autoConnectSingleHost()
+                    if (activeHosts.size == 1) autoConnectSingleHost()
                 } else {
                     acceptLogin(result)
                     busy = false
@@ -663,10 +671,10 @@ fun QuayRemoteLoginDialog(
                                 Icon(Icons.Filled.Cloud, contentDescription = null, tint = LinkBlue, modifier = Modifier.size(24.dp))
                             }
                             Spacer(Modifier.height(10.dp))
-                            Text("暂无可用设备", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextWhite)
+                            Text("暂无已启动的 remote", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextWhite)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                message.ifBlank { "请先在网页端添加宿主机，然后刷新设备列表。" },
+                                message.ifBlank { "请先在电脑启动并登录对应 Agent，然后刷新设备列表。" },
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
                                 color = if (noticeTone == NoticeTone.ERROR) danger else TextGray,
@@ -1172,18 +1180,39 @@ private fun QuayRemoteDeviceRow(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(40.dp).clip(CircleShape).background(LinkBlue.copy(alpha = 0.12f)),
             ) {
-                Icon(Icons.Filled.Cloud, contentDescription = null, tint = LinkBlue, modifier = Modifier.size(21.dp))
+                AgentBrandMark(
+                    brand = host.connectionKind.toAgentBrand(),
+                    light = DshTheme.isLight,
+                    size = 20.dp,
+                )
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    host.displayName,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextWhite,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        host.displayName,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (host.agentLabel.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = LinkBlue.copy(alpha = 0.12f),
+                        ) {
+                            Text(
+                                host.agentLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = LinkBlue,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(2.dp))
                 Text(
                     host.hostId,

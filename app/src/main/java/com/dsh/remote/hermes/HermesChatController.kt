@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.dsh.remote.gateway.GatewayEntry
 import com.dsh.remote.gateway.LiveSession
+import com.dsh.remote.gateway.RemoteGatewaySessionProvider
+import com.dsh.remote.gateway.isHermesRelayTransport
 import com.dsh.remote.ssh.RemoteAttachmentPayload
 import android.util.Base64
 import kotlinx.coroutines.CoroutineScope
@@ -31,7 +33,9 @@ import kotlinx.serialization.json.put
  *  - 模型目录用 model.options；切换模型用 session.mutate(operation=model, revision/generation 双栅栏)；
  *  - 审批/提问既可能是 server request 也可能是 approval.request / clarify.request 事件。
  */
-class HermesChatController {
+class HermesChatController(
+    private val gatewayProviderFactory: ((GatewayEntry) -> RemoteGatewaySessionProvider)? = null,
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     var state by mutableStateOf(HermesUiState())
@@ -40,6 +44,7 @@ class HermesChatController {
     private var client: HermesClient? = null
     private var entry: GatewayEntry? = null
     private var cookieJar: HermesClient.SimpleCookieJar? = null
+    private val relayTokens = HermesClient.RelayTokenHolder()
     private var lastFailAt = 0L
     private var activeProfile: String? = null
     private var connectJob: Job? = null
@@ -84,6 +89,7 @@ class HermesChatController {
         client = null
         if (entry?.id != target.id) {
             cookieJar = null
+            relayTokens.clear()
             confirmTokens.clear()
             activeProfile = null
         }
@@ -93,21 +99,31 @@ class HermesChatController {
         currentReasoningId = null
         state = HermesUiState(
             connecting = true,
-            status = if (target.hermesMode == "ssh") "正在建立 SSH 隧道…" else "正在连接 Hermes 网关…",
+            status = when {
+                target.isHermesRelayTransport() -> "正在经 QuayRemote 网关建立 E2EE 连接…"
+                target.hermesMode == "ssh" -> "正在建立 SSH 隧道…"
+                else -> "正在连接 Hermes 网关…"
+            },
         )
         connectJob = scope.launch {
             val jar = cookieJar ?: HermesClient.SimpleCookieJar().also { cookieJar = it }
-            val c = HermesClient(target, listener, jar)
+            val c = HermesClient(
+                entry = target,
+                listener = listener,
+                cookieJar = jar,
+                gatewayProviderFactory = gatewayProviderFactory,
+                relayTokens = relayTokens,
+            )
             client = c
             try {
-                c.connect()
+                val info = c.connect()
                 if (client !== c) return@launch
                 state = state.copy(
                     connecting = false,
                     connected = true,
                     error = null,
-                    status = "已连接",
-                    version = "Hermes",
+                    status = info.routeLabel.ifBlank { "已连接" },
+                    version = info.version.takeIf { it.isNotBlank() }?.let { "Hermes v$it" } ?: "Hermes",
                 )
                 val sessionsRes = runCatching { c.listAllSessionsRest() }
                     .recoverCatching { c.listSessions() }

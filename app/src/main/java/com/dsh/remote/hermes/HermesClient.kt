@@ -1,7 +1,11 @@
 package com.dsh.remote.hermes
 
+import com.dsh.remote.BuildConfig
 import com.dsh.remote.gateway.GatewayEntry
+import com.dsh.remote.gateway.RemoteGatewaySessionProvider
+import com.dsh.remote.gateway.isHermesRelayTransport
 import com.dsh.remote.gateway.parseSshHostParts
+import com.dsh.remote.net.E2eWebSocket
 import com.dsh.remote.ssh.LocalForwarder
 import com.dsh.remote.ssh.SshSession
 import kotlinx.coroutines.CompletableDeferred
@@ -38,22 +42,73 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Hermes Agent 远程客户端：
+ *   - QuayRemote 中继（E2EE）：经 [RemoteGatewaySessionProvider] 走 `/__agent/hermes/...`（LAN 直连优先 + 多中继容灾），
+ *     外层保持 ECDH P-256 + HKDF-SHA256 + AES-256-GCM 零知识加密，内层仍强制校验 Hermes 账号密码（Bearer + 一次性 ws-ticket）
  *   - 网关（Direct）：HTTP(S) Dashboard + WebSocket `/api/ws`
  *   - SSH：SSH 隧道转发到远端 Dashboard（默认 127.0.0.1:9119），后续同样走 Dashboard HTTP/WS
  *
- * 登录流程：POST /auth/password-login（cookie）→ POST /api/auth/ws-ticket（一次性 ticket）
+ * 登录流程：POST /auth/password-login（cookie 或 Bearer access_token）→ POST /api/auth/ws-ticket（一次性 ticket）
  * → WebSocket `/api/ws?ticket=...` → JSON-RPC（session.* / prompt.submit / event）。
  */
 class HermesClient(
     private val entry: GatewayEntry,
     private val listener: Listener,
     private val cookieJar: CookieJar = SimpleCookieJar(),
+    private val gatewayProviderFactory: ((GatewayEntry) -> RemoteGatewaySessionProvider)? = null,
+    private val relayTokens: RelayTokenHolder = RelayTokenHolder(),
 ) {
+    /** 同一连接周期内缓存 Hermes Bearer 令牌，避免重连频繁触发 scrypt 登录限流；凭据变更会自动失效。 */
+    class RelayTokenHolder {
+        private var credentialKey: String = ""
+        private var accessToken: String = ""
+        private var refreshToken: String = ""
+
+        @Synchronized
+        fun getAccessToken(key: String): String =
+            if (credentialKey == key) accessToken else ""
+
+        @Synchronized
+        fun getRefreshToken(key: String): String =
+            if (credentialKey == key) refreshToken else ""
+
+        @Synchronized
+        fun store(key: String, access: String, refresh: String) {
+            credentialKey = key
+            accessToken = access
+            refreshToken = refresh
+        }
+
+        @Synchronized
+        fun clear() {
+            credentialKey = ""
+            accessToken = ""
+            refreshToken = ""
+        }
+    }
+
+    /** 连接诊断进度快照（供 ConnectionTester 分腿展示）。 */
+    data class ConnectProgress(
+        val routeLabel: String = "",
+        val tunnelDetail: String = "",
+        val discoveryDetail: String = "",
+        val authDetail: String = "",
+        val wsDetail: String = "",
+    )
+
     interface Listener {
         fun onEvent(type: String, sessionId: String, payload: JsonObject?, params: JsonObject)
         fun onServerRequest(requestId: JsonElement, method: String, params: JsonObject)
         fun onDisconnected(reason: String)
     }
+
+    private val isRelayMode = entry.isHermesRelayTransport()
+    private val relayCredentialKey = listOf(
+        entry.id,
+        entry.accountHostId.trim().trim('/'),
+        entry.url.trim().trimEnd('/'),
+        entry.hermesUsername.trim(),
+        entry.hermesPassword,
+    ).joinToString("|")
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -77,11 +132,16 @@ class HermesClient(
     private var forwarder: LocalForwarder? = null
     private var baseUrl = ""
     private var ws: WebSocket? = null
+    private var relayProvider: RemoteGatewaySessionProvider? = null
+    private var e2eWs: E2eWebSocket? = null
     private var openDeferred: CompletableDeferred<Unit>? = null
     private var readyDeferred: CompletableDeferred<Unit>? = null
 
-    suspend fun connect(): HermesConnectionInfo = withContext(Dispatchers.IO) {
+    suspend fun connect(onProgress: ((ConnectProgress) -> Unit)? = null): HermesConnectionInfo = withContext(Dispatchers.IO) {
         try {
+            if (isRelayMode) {
+                return@withContext connectRelay(onProgress)
+            }
             if (entry.hermesMode == "ssh") {
                 val (user, host, portRaw) = parseSshHostParts(entry.sshHost)
                 val sshPort = portRaw.toIntOrNull() ?: 22
@@ -164,7 +224,7 @@ class HermesClient(
                             "client",
                             buildJsonObject {
                                 put("name", "quay")
-                                put("version", "1.1.7")
+                                put("version", BuildConfig.VERSION_NAME)
                                 put("kind", "mobile")
                             },
                         )
@@ -177,6 +237,213 @@ class HermesClient(
             close()
             throw e
         }
+    }
+
+    private suspend fun connectRelay(onProgress: ((ConnectProgress) -> Unit)?): HermesConnectionInfo {
+        val factory = gatewayProviderFactory
+            ?: throw IllegalStateException("未配置 QuayRemote 网关连接提供者")
+        val provider = factory(entry)
+        relayProvider = provider
+
+        val conn = provider.connect()
+        val rttText = if (conn.rttMs >= 0) " · ${conn.rttMs}ms" else ""
+        val tunnelDetail = "${conn.routeLabel}（${conn.routeReason}$rttText）"
+        var progress = ConnectProgress(routeLabel = conn.routeLabel, tunnelDetail = tunnelDetail)
+        onProgress?.invoke(progress)
+
+        val caps = provider.fetchCapabilities()
+        if (!caps.hermesAvailable && !caps.hermesRunning) {
+            throw IllegalStateException(
+                if (caps.hermesAuthMode.isBlank()) {
+                    "宿主机尚未支持 Hermes 中继（请升级并重启 acdRemote 或确认 Hermes Gateway 已运行）"
+                } else {
+                    "宿主机尚未检测到可用的 Hermes 服务（请确认已安装或启动 Hermes Gateway）"
+                },
+            )
+        }
+        if (!caps.hermesAuthConfigured) {
+            throw IllegalStateException(
+                "宿主机 Hermes 尚未配置账号密码，请在 acdRemote 控制台「账号与中继」页或运行 hermes webapp password 设置",
+            )
+        }
+        val verText = caps.hermesCodeVersion.takeIf { it.isNotBlank() }?.let { "v$it · " }.orEmpty()
+        val discoveryDetail = "${verText}${caps.hermesTransportMode.ifBlank { "ONLINE" }} · basic_auth 已启用"
+        progress = progress.copy(discoveryDetail = discoveryDetail)
+        onProgress?.invoke(progress)
+
+        // 1) 在 E2EE 通道内复用/刷新 Bearer 或执行 Hermes 账号密码登录，然后签发一次性 ws-ticket
+        var ticket = mintRelayWsTicket(provider)
+        var authSource = "复用已有 Hermes 会话"
+        if (ticket == null) {
+            if (tryRefreshRelayToken(provider)) {
+                ticket = mintRelayWsTicket(provider)
+                if (ticket != null) authSource = "已刷新 Hermes 会话令牌"
+            }
+        }
+        if (ticket == null) {
+            if (entry.hermesUsername.isBlank() || entry.hermesPassword.isBlank()) {
+                throw IllegalStateException("请填写 Hermes 账号和密码以通过中继身份验证")
+            }
+            relayPasswordLogin(provider)
+            ticket = mintRelayWsTicket(provider)
+                ?: throw IllegalStateException("Hermes 未返回 WebSocket ticket，请检查账号密码")
+            authSource = "Hermes 账号密码（${entry.hermesUsername.trim()}）验证通过"
+        }
+
+        // 2) 建立端到端加密 WebSocket：/__dsh/ws -> /__agent/hermes/api/ws?ticket=...
+        val opened = CompletableDeferred<Unit>()
+        val ready = CompletableDeferred<Unit>()
+        openDeferred = opened
+        readyDeferred = ready
+        e2eWs = provider.openWebSocket(
+            targetPathAndQuery = "$RELAY_PREFIX/api/ws?ticket=${enc(ticket)}",
+            listener = object : E2eWebSocket.Listener {
+                override fun onOpen(response: Response) {
+                    opened.complete(Unit)
+                }
+
+                override fun onText(text: String) {
+                    handleFrame(text, ready)
+                }
+
+                override fun onClosed(code: Int, reason: String) {
+                    handleDisconnect(reason.ifBlank { "WebSocket 已关闭" }, opened, ready)
+                }
+
+                override fun onFailure(error: Throwable, response: Response?) {
+                    handleDisconnect(error.message ?: "WebSocket 连接失败", opened, ready)
+                }
+            },
+        )
+        withTimeout(15_000) { opened.await() }
+        withTimeout(15_000) { ready.await() }
+
+        val wsDetail = "$authSource · /__agent/hermes/api/ws 密文隧道已就绪"
+        progress = progress.copy(authDetail = authSource, wsDetail = wsDetail)
+        onProgress?.invoke(progress)
+
+        sendClientCapabilities()
+        return HermesConnectionInfo(
+            version = caps.hermesCodeVersion,
+            routeLabel = conn.routeLabel,
+            isLan = conn.isLan,
+            transportMode = caps.hermesTransportMode,
+        )
+    }
+
+    private suspend fun sendClientCapabilities() {
+        runCatching {
+            request(
+                "client.capabilities",
+                buildJsonObject {
+                    put("server_requests", true)
+                    put(
+                        "client",
+                        buildJsonObject {
+                            put("name", "quay")
+                            put("version", BuildConfig.VERSION_NAME)
+                            put("kind", "mobile")
+                        },
+                    )
+                },
+                timeoutMs = 10_000,
+            )
+        }
+    }
+
+    private fun relayAuthHeaders(): Map<String, String> {
+        val token = relayTokens.getAccessToken(relayCredentialKey)
+        return if (token.isNotBlank()) mapOf("Authorization" to "Bearer $token") else emptyMap()
+    }
+
+    private suspend fun mintRelayWsTicket(provider: RemoteGatewaySessionProvider): String? {
+        val token = relayTokens.getAccessToken(relayCredentialKey)
+        if (token.isBlank()) return null
+        val resp = provider.requestJson(
+            method = "POST",
+            pathAndQuery = "$RELAY_PREFIX/api/auth/ws-ticket",
+            jsonBody = "{}",
+            readTimeoutMs = 15_000L,
+            extraHeaders = mapOf("Authorization" to "Bearer $token"),
+        )
+        if (resp.code == 401 || resp.code == 403) return null
+        if (resp.code !in 200..299) {
+            val detail = resp.bodyText.take(200)
+            throw IllegalStateException(
+                "Hermes 获取 WebSocket 凭证失败（HTTP ${resp.code}）${if (detail.isNotBlank()) "：$detail" else ""}",
+            )
+        }
+        val obj = runCatching { Json.parseToJsonElement(resp.bodyText) as? JsonObject }.getOrNull()
+        return obj?.hs("ticket")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Hermes 未返回 WebSocket ticket")
+    }
+
+    private suspend fun tryRefreshRelayToken(provider: RemoteGatewaySessionProvider): Boolean {
+        val rt = relayTokens.getRefreshToken(relayCredentialKey)
+        if (rt.isBlank()) return false
+        val body = buildJsonObject {
+            put("refresh_token", rt)
+            put("provider", "basic")
+        }.toString()
+        val resp = runCatching {
+            provider.requestJson(
+                method = "POST",
+                pathAndQuery = "$RELAY_PREFIX/auth/native/refresh",
+                jsonBody = body,
+                readTimeoutMs = 15_000L,
+            )
+        }.getOrNull() ?: return false
+        if (resp.code !in 200..299) return false
+        val obj = runCatching { Json.parseToJsonElement(resp.bodyText) as? JsonObject }.getOrNull() ?: return false
+        val nextAt = obj.hs("access_token")?.takeIf { it.isNotBlank() } ?: return false
+        val nextRt = obj.hs("refresh_token")?.takeIf { it.isNotBlank() } ?: rt
+        relayTokens.store(relayCredentialKey, nextAt, nextRt)
+        return true
+    }
+
+    private suspend fun relayPasswordLogin(provider: RemoteGatewaySessionProvider) {
+        val provResp = runCatching {
+            provider.requestJson("GET", "$RELAY_PREFIX/api/auth/providers", readTimeoutMs = 15_000L)
+        }.getOrNull()
+        if (provResp != null && provResp.code == 503) {
+            throw IllegalStateException("宿主机 Hermes 尚未配置账号密码（dashboard.basic_auth），请先在 acdRemote 或运行 hermes webapp password 设置")
+        }
+        val provName = provResp?.takeIf { it.code in 200..299 }?.let { r ->
+            val obj = runCatching { Json.parseToJsonElement(r.bodyText) as? JsonObject }.getOrNull()
+            obj?.harr("providers")?.hobjects()
+                ?.firstOrNull { it.hb("supports_password") == true }
+                ?.hs("name")
+        }?.takeIf { it.isNotBlank() } ?: "basic"
+
+        val body = buildJsonObject {
+            put("provider", provName)
+            put("username", entry.hermesUsername.trim())
+            put("password", entry.hermesPassword)
+            put("next", "")
+        }.toString()
+        val resp = provider.requestJson(
+            method = "POST",
+            pathAndQuery = "$RELAY_PREFIX/auth/password-login",
+            jsonBody = body,
+            readTimeoutMs = 20_000L,
+        )
+        if (resp.code !in 200..299) {
+            val detail = resp.bodyText.take(300)
+            throw IllegalStateException(
+                when (resp.code) {
+                    401 -> "Hermes 用户名或密码错误"
+                    404 -> "Hermes 密码登录不可用（provider 未找到）"
+                    429 -> "Hermes 登录失败次数过多，请稍后再试"
+                    503 -> "宿主机 Hermes 尚未配置账号密码，请先在 acdRemote 设置"
+                    else -> "Hermes 登录失败（HTTP ${resp.code}）${if (detail.isNotBlank()) "：$detail" else ""}"
+                },
+            )
+        }
+        val obj = runCatching { Json.parseToJsonElement(resp.bodyText) as? JsonObject }.getOrNull()
+        val access = obj?.hs("access_token")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Hermes 登录响应未包含 access_token")
+        val refresh = obj.hs("refresh_token").orEmpty()
+        relayTokens.store(relayCredentialKey, access, refresh)
     }
 
     /** 用当前 cookie 兑换一次性 WS ticket；返回 null 表示尚未登录（401/403）。 */
@@ -302,9 +569,17 @@ class HermesClient(
 
     private fun sendJson(obj: JsonObject) {
         if (closed) throw IllegalStateException("Hermes 连接已关闭")
+        val raw = obj.toString()
+        if (isRelayMode) {
+            val socket = e2eWs ?: throw IllegalStateException("Hermes 加密 WebSocket 尚未连接")
+            synchronized(writeLock) {
+                if (!socket.sendText(raw)) throw IllegalStateException("发送 Hermes 加密请求失败")
+            }
+            return
+        }
         val socket = ws ?: throw IllegalStateException("Hermes WebSocket 尚未连接")
         synchronized(writeLock) {
-            if (!socket.send(obj.toString())) throw IllegalStateException("发送 Hermes 请求失败")
+            if (!socket.send(raw)) throw IllegalStateException("发送 Hermes 请求失败")
         }
     }
 
@@ -438,6 +713,40 @@ class HermesClient(
     // ---------------------------------------------------------------------
 
     private suspend fun getJson(pathAndQuery: String): JsonObject = withContext(Dispatchers.IO) {
+        if (isRelayMode) {
+            val provider = relayProvider ?: throw IllegalStateException("Hermes 中继尚未连接")
+            val fullPath = "$RELAY_PREFIX$pathAndQuery"
+            var resp = provider.requestJson(
+                method = "GET",
+                pathAndQuery = fullPath,
+                readTimeoutMs = 30_000L,
+                extraHeaders = relayAuthHeaders(),
+            )
+            if (resp.code == 401) {
+                val refreshed = tryRefreshRelayToken(provider) || runCatching {
+                    if (entry.hermesUsername.isNotBlank() && entry.hermesPassword.isNotBlank()) {
+                        relayPasswordLogin(provider)
+                        true
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
+                if (refreshed) {
+                    resp = provider.requestJson(
+                        method = "GET",
+                        pathAndQuery = fullPath,
+                        readTimeoutMs = 30_000L,
+                        extraHeaders = relayAuthHeaders(),
+                    )
+                }
+            }
+            if (resp.code == 304) return@withContext buildJsonObject {}
+            if (resp.code !in 200..299) {
+                throw IllegalStateException("GET $pathAndQuery 失败（HTTP ${resp.code}）")
+            }
+            return@withContext runCatching { Json.parseToJsonElement(resp.bodyText) as? JsonObject }.getOrNull()
+                ?: throw IllegalStateException("GET $pathAndQuery 返回非 JSON")
+        }
         val resp = httpClient.newCall(
             Request.Builder().url("$baseUrl$pathAndQuery").get().build(),
         ).execute()
@@ -706,7 +1015,7 @@ class HermesClient(
             put("source", "webui")
             put("client", buildJsonObject {
                 put("name", "quay")
-                put("version", "1.1.7")
+                put("version", BuildConfig.VERSION_NAME)
                 put("kind", "mobile")
             })
             if (!cwd.isNullOrBlank()) {
@@ -782,23 +1091,9 @@ class HermesClient(
         sessionId: String,
         text: String,
         attachments: List<Pair<String, String>> = emptyList(),
-        profile: String? = null,
+        @Suppress("UNUSED_PARAMETER") profile: String? = null,
     ): JsonObject {
-        val params = buildJsonObject {
-            put("session_id", sessionId)
-            put("text", text)
-            if (!profile.isNullOrBlank()) put("profile", profile)
-            if (attachments.isNotEmpty()) {
-                put("attachments", kotlinx.serialization.json.buildJsonArray {
-                    attachments.forEach { (path, mime) ->
-                        add(buildJsonObject {
-                            put("path", path)
-                            put("mime", mime)
-                        })
-                    }
-                })
-            }
-        }
+        val params = buildPromptSubmitParams(sessionId, text, attachments)
         return request("prompt.submit", params, timeoutMs = 60_000)
     }
 
@@ -887,7 +1182,7 @@ class HermesClient(
             put("expected_generation", generation)
             put("operation", "model")
             put("payload", payload)
-            if (!profile.isNullOrBlank()) put("profile", profile)
+            // canonical session.mutate 契约不包含 profile 字段，传入会被 4001 invalid_params 拒绝
         }
         return try {
             request("session.mutate", params, timeoutMs = 90_000)
@@ -922,7 +1217,7 @@ class HermesClient(
         payload: JsonObject,
         revision: Long,
         generation: Long,
-        profile: String? = null,
+        @Suppress("UNUSED_PARAMETER") profile: String? = null,
     ): JsonObject {
         val params = buildJsonObject {
             put("session_id", sessionId)
@@ -931,7 +1226,6 @@ class HermesClient(
             put("expected_generation", generation)
             put("operation", operation)
             put("payload", payload)
-            if (!profile.isNullOrBlank()) put("profile", profile)
         }
         return request("session.mutate", params, timeoutMs = 60_000)
     }
@@ -961,7 +1255,7 @@ class HermesClient(
         generation: Long,
         promptId: String,
         answer: String,
-        profile: String? = null,
+        @Suppress("UNUSED_PARAMETER") profile: String? = null,
     ): JsonObject {
         return request(
             "clarify.respond",
@@ -970,7 +1264,6 @@ class HermesClient(
                 put("execution_generation", generation)
                 put("prompt_id", promptId)
                 put("answer", answer)
-                if (!profile.isNullOrBlank()) put("profile", profile)
             },
             timeoutMs = 30_000,
         )
@@ -1002,6 +1295,8 @@ class HermesClient(
         failPending("已断开")
         openDeferred?.takeIf { !it.isCompleted }?.completeExceptionally(IllegalStateException("已断开"))
         readyDeferred?.takeIf { !it.isCompleted }?.completeExceptionally(IllegalStateException("已断开"))
+        runCatching { e2eWs?.close(1000, "bye") }
+        runCatching { relayProvider?.close() }
         runCatching { ws?.close(1000, "bye") }
         runCatching { wsClient.dispatcher.executorService.shutdown() }
         runCatching { httpClient.dispatcher.executorService.shutdown() }
@@ -1031,7 +1326,34 @@ class HermesClient(
     }
 
     companion object {
+        private const val RELAY_PREFIX = "/__agent/hermes"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        /**
+         * 构造符合 Hermes canonical `prompt.submit` 契约的参数：
+         * - 必须包含非空 `input_id`（`gateway/session_controls.py` 校验 `submission_id` 或 `input_id`）；
+         * - 禁止携带 `profile`（`session_controls.py` 闭集白名单会直接返回 `4001 invalid_params`）。
+         */
+        internal fun buildPromptSubmitParams(
+            sessionId: String,
+            text: String,
+            attachments: List<Pair<String, String>> = emptyList(),
+            inputId: String = UUID.randomUUID().toString(),
+        ): JsonObject = buildJsonObject {
+            put("session_id", sessionId)
+            put("text", text)
+            put("input_id", inputId)
+            if (attachments.isNotEmpty()) {
+                put("attachments", kotlinx.serialization.json.buildJsonArray {
+                    attachments.forEach { (path, mime) ->
+                        add(buildJsonObject {
+                            put("path", path)
+                            put("mime", mime)
+                        })
+                    }
+                })
+            }
+        }
     }
 }
 

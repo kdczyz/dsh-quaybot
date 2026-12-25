@@ -4,6 +4,9 @@ import kotlinx.serialization.json.JsonElement
 
 data class HermesConnectionInfo(
     val version: String = "",
+    val routeLabel: String = "",
+    val isLan: Boolean = false,
+    val transportMode: String = "",
 )
 
 data class HermesSessionSummary(

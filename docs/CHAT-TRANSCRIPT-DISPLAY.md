@@ -1,57 +1,56 @@
 # 对话工作步骤的显示与收起
 
-设置位置：`设置 → 工作步骤与展示`。四个 Host 字段各管一件事：
+设置位置：`设置 → 工作步骤与展示`。三个 `ui-chat` 字段各管一件事：
 
-- `transcriptView`：折叠态铺几步 / 是否展示工具调用；
-- `collapseTiming`：完成的工具流程何时收起；
-- `foldedReplies`：已收起轮次保留全部 Assistant 回复还是最终回答；
-- `performanceUsage`：右侧轨迹统计详细程度，在独立「性能与用量」页修改。
+- `transcriptView`：轨迹展示档位（不展示 / 展示部分 / 全部展示）；
+- `collapseTiming`：没有正式文本打断时，完成的工具流程何时收起；
+- `foldedReplies`：已收起轮次保留全部 Assistant 回复还是最终回答。
+
+右侧轨迹的 `performanceUsage` 在独立「性能与用量」页修改。
 
 ## 显示档位
 
-| 档位 | 运行中（折叠态） | 历史流程 | 思考与工具详情 |
-| --- | --- | --- | --- |
-| 简洁 `compact`（默认） | 最新 1 条步骤 | 按时机收成一行摘要 | 点开流程和单条工具查看 |
-| 标准 `standard` | 最新 3 条步骤与实时摘要 | 按时机收成一行摘要 | 点开流程和单条工具查看 |
-| 详细 `detailed` | 全部步骤，超长运行组先铺尾部 12 步 | 可按时机收成摘要，点击展开全部 | 思考与工具详情默认隐藏 |
-| 不展示工具调用 `hidden` | 不出现任何过程组 | 不出现 | — |
+| 档位 | 当前仍在执行的流程 | 已完成的旧流程 |
+| --- | --- | --- |
+| 不展示 `hidden` | 只显示一行摘要，点开查看全部 | 只显示一行摘要，点开查看全部 |
+| 展示部分 `partial`（默认） | 显示最新 3 条步骤 | 正式文本出现后立即收成一行摘要，点开查看全部 |
+| 全部展示 `all` | 完整铺开 | 完整铺开 |
 
-「完全展开 `verbose`」已下线：它等于一个恒开开关，和收起时机互相打架。历史值读入归到 `detailed`
-（步骤全显、思考与详情隐藏）；`normal` / `expanded` 等旧别名同样归到详细；未知值按默认档 `compact`。
-
-折叠窗口始终取最新尾部。展开时更早步骤补在上方，最新一行位置不跳。
+折叠窗口始终取最新尾部；展开时更早步骤补在上方。旧值 `compact` / `standard` / `detailed` /
+`verbose` / `normal` / `expanded` 读入时统一归到 `partial`；未知值也按 `partial`。
 
 ## 收起状态机
 
-- 最新轮回答仍在生成：流程保持展开，所有回复正常显示。
-- `completion`：整轮结束后，未手动展开的流程收成一行摘要。
-- `next-input`：最新轮保持展开并保留全部回复；下一次新消息、通知、重试或压缩记录推进轮次后，旧轮才收起。
-- `foldedReplies=final`：只在流程已收起时保留该轮最终回答；`all` 则保留全部回复。
-- 用户手动展开已收起流程：该轮中间 Assistant 回复一并恢复；再次收起后重新应用回复保留偏好。
-- 一轮有多个过程组时，只要仍有一个组手动展开，该轮回复就保持完整。
-- `hidden` 档没有流程可收起，收起时机在设置页置灰并写明原因。
+- **正式文本是硬边界**：同一轮里 Assistant 一旦输出非空正式文本，它之前已闭合的过程组立即收成
+  一行摘要，不管整轮是否还在运行，也不管收起时机选的是哪一项；当前最新的一段工具调用仍展示实时窗口。
+- `collapseTiming=completion`（「回答结束后」）：没有正式文本打断时，闭合的旧流程在本轮结束时收起。
+- `collapseTiming=next-input`（「下次有新消息时」）：没有正式文本打断时，最新轮保持实时窗口，等下一次
+  用户消息、通知、重试或压缩记录推进轮次后再收起。
+- `foldedReplies=final`：只在流程已收起时保留该轮最终回答；`all` 保留全部正式回复。
+  `final` 下同一轮的多个过程组并成一行，展开后按时间顺序查看全部步骤。
+- 点击已收起的摘要行会临时展开该组；正式文本继续出现或轮次结束时清掉旧的手动展开态，
+  让它重新按一行摘要显示。`all` 档点击不折叠。
 
-所有行类型（User、Assistant、ProcessGroup、Retry、Compaction、Notice）共用 `latestFlowTurn`，避免流程与回复对「最新轮」的判断分裂。
+所有行类型（User、Assistant、ProcessGroup、Retry、Compaction、Notice）共用 `latestFlowTurn`，
+避免流程与回复对「最新轮」的判断分裂。
 
 ## 性能边界
 
 - 长会话先在原始消息层裁出最新 80 个逻辑行，再构建流程分组；边界过程组整组纳入。
-- 运行中超长过程组默认只铺尾部 12 步，展开后查看全部。
-- `hidden` 档在构建阶段就丢掉过程组，列表直接少一整条。
+- 运行中超长过程组最多铺尾部 12 步，展开后查看全部。
 - 上翻历史和侧栏拖动期间冻结流式快照；恢复跟随时接续最新帧。
 - 纯文本 delta 不触发运行命令全历史扫描，也不刷新右侧轨迹的原始事件账本。
 
 ## 实现落点
 
 - `WorkStepsSettings.kt`：显示档位、收起时机、回复保留的独立设置组件。
-- `SettingsScreen.kt`：页面路由、Host 偏好读写回调和独立性能页。
-- `DshChatModel.TranscriptViewMode`：档位归一、折叠窗口、默认展开、摘要与隐藏判定。
-- `DshChatModel.buildFlowEntries`：`hidden` 不产出过程组；`compact` 丢弃注入上下文。
-- `RemoteMessageList.kt`：维护过程组与轮次的手动展开状态。
+- `DshChatModel.TranscriptViewMode`：档位归一、折叠窗口、摘要判定。
+- `DshChatModel.buildFlowEntries`：为过程组标记 `followedByFormalText`，只在 `final` 下合并同轮过程组。
+- `RemoteMessageList.kt`：维护过程组手动展开态，并在正式文本出现时清理旧展开态。
 
 ## 验证
 
-覆盖四档显示、`verbose` 旧值归一、`hidden` 不产出过程组、两种收起时机、运行中不提前收起、
-全部/最终回复、手动展开恢复中间回复、仅 Notice/Retry/Compaction 的新轮次、超长工具窗口和长会话预分组窗口。
+覆盖三档显示、旧档位归一、正式文本出现时旧流程立即收成一行、实时组保留 3 行窗口、
+`completion` / `next-input` 两种兜底收起时机、全部/最终回复、手动展开、长轨迹窗口和长会话预分组。
 
 `./gradlew :app:testDebugUnitTest` 与 `./gradlew :app:assembleDebug` 均需通过。

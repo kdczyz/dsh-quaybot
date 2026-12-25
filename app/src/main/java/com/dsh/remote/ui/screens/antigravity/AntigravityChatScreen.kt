@@ -1,5 +1,6 @@
 package com.dsh.remote.ui.screens.antigravity
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +54,7 @@ import com.dsh.remote.gateway.LiveSession
 import com.dsh.remote.gateway.RemoteLatencyMetrics
 import com.dsh.remote.gateway.isGatewayRemoteTransport
 import com.dsh.remote.ssh.RemoteAttachmentHelper
+import com.dsh.remote.ui.GatewayViewModel
 import com.dsh.remote.ui.screens.ChatReplicaScreen
 import com.dsh.remote.ui.screens.LocalSidebarMoving
 import com.dsh.remote.ui.screens.chat.AgentApprovalAction
@@ -71,6 +73,9 @@ import com.dsh.remote.ui.screens.chat.DshChatModel
 import com.dsh.remote.ui.screens.chat.DshNoticeRow
 import com.dsh.remote.ui.screens.chat.DshProcessGroupRow
 import com.dsh.remote.ui.screens.chat.DshTheme
+import com.dsh.remote.ui.screens.chat.DeviceSystemStats
+import com.dsh.remote.ui.screens.chat.HostScreenControlSheet
+import com.dsh.remote.ui.screens.chat.HostScreenSidebarCardForVm
 import com.dsh.remote.ui.screens.chat.LinkBlue
 import com.dsh.remote.ui.screens.chat.ModelSelectorSheet
 import com.dsh.remote.ui.screens.chat.RemoteArtifactDisplay
@@ -93,6 +98,7 @@ import com.dsh.remote.ui.screens.chat.resolveWorkspaceDisplayLabel
 import com.dsh.remote.ui.screens.chat.scrollToLatest
 import com.dsh.remote.ui.screens.chat.shouldSnapToLatest
 import com.dsh.remote.ui.screens.chat.togglePersistedFavouriteModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -104,6 +110,7 @@ import kotlinx.serialization.json.put
  */
 @Composable
 fun AntigravityChatScreen(
+    vm: GatewayViewModel,
     entry: GatewayEntry,
     controller: AntigravityChatController,
     hosts: List<GatewayEntry>,
@@ -125,6 +132,7 @@ fun AntigravityChatScreen(
     val showModePicker = remember(entry.id) { mutableStateOf(false) }
     val rightSidebarTab = remember(entry.id) { mutableStateOf("trajectory") }
     val rightSubpage = remember(entry.id) { mutableStateOf(RemoteRightSubpage.NONE) }
+    var showHostScreenSheet by remember(entry.id) { mutableStateOf(false) }
     val context = LocalContext.current
     val favouriteModels = rememberPersistedFavouriteModels("favourite_models_antigravity")
     val rightSidebarNonce = remember(entry.id) { mutableStateOf(0) }
@@ -144,26 +152,47 @@ fun AntigravityChatScreen(
     val disconnectRef = rememberUpdatedState(onDisconnect)
     val entryRef = rememberUpdatedState(entry)
 
+    val uiPrefs = vm.uiPrefs
+    val transcriptView = uiPrefs.transcriptView
+    val collapseTiming = uiPrefs.collapseTiming
+    val foldedReplies = uiPrefs.foldedReplies
     val dataSource = remember(controller) { AntigravityReplicaDataSource(controller) }
     val replicaMessages = remember(state.messages) { antigravityToReplicaMessages(state.messages) }
     val traceChatItems = remember(state.messages) { antigravityMessagesToTraceItems(state.messages) }
-    val flowEntries = remember(traceChatItems, state.running) {
+    val flowEntries = remember(traceChatItems, state.running, transcriptView, foldedReplies, collapseTiming) {
         DshChatModel.buildFlowEntries(
             items = traceChatItems,
             sessionRunning = state.running,
-            transcriptView = DshChatModel.TranscriptViewMode.PARTIAL,
-            foldedReplies = "all",
-            collapseTiming = "completion",
+            transcriptView = transcriptView,
+            foldedReplies = foldedReplies,
+            collapseTiming = collapseTiming,
         )
     }
+    val latestTurn = remember(flowEntries) { DshChatModel.latestFlowTurn(flowEntries) }
+    var elapsedNow by remember(entry.id, state.activeSessionId) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.running, state.runningStartedAtMs, entry.id, state.activeSessionId) {
+        while (state.running) {
+            elapsedNow = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    val elapsedText: String? = if (state.running) {
+        val start = state.runningStartedAtMs
+        if (start != null && start > 0L) {
+            DshChatModel.formatElapsed((elapsedNow - start).coerceAtLeast(1_000L))
+        } else {
+            "1秒"
+        }
+    } else null
     LaunchedEffect(replicaMessages, state.running) {
         dataSource.messages.value = replicaMessages
         dataSource.streaming.value = state.running
     }
 
-    val accounts = remember(hosts, entry.id, state.connected, state.status, state.transportMode) {
+    val accounts = remember(hosts, entry.id, state.connected, state.status, state.transportMode, vm.remoteGatewayOnline, vm.quayAccountSession) {
         hosts.map { host ->
-            val current = host.id == entry.id
+            val current = host.id == entry.id || (host.accountHostId.isNotBlank() && host.accountHostId.equals(entry.accountHostId, ignoreCase = true))
+            val remoteOnline = vm.isRemoteGatewayOnline(host)
             ReplicaAccount(
                 name = host.name.ifBlank { host.sshHost.ifBlank { host.url.ifBlank { host.kind.name } } },
                 subtitle = antigravityHostSubtitle(host),
@@ -172,15 +201,16 @@ fun AntigravityChatScreen(
                     current && state.connected -> state.transportMode.label
                     current && state.connecting -> "连接中"
                     current && state.error != null -> "连接失败"
-                    host.kind == ConnectionKind.ANTIGRAVITY -> "Antigravity 桌面"
-                    host.kind == ConnectionKind.CODEX -> "Codex 桌面"
-                    else -> "DSH"
+                    remoteOnline -> "在线"
+                    else -> "离线"
                 },
-                online = current && state.connected,
+                online = (current && state.connected) || remoteOnline,
             )
         }
     }
-    val selectedAccount = hosts.indexOfFirst { it.id == entry.id }.coerceAtLeast(0)
+    val selectedAccount = hosts.indexOfFirst {
+        it.id == entry.id || (it.accountHostId.isNotBlank() && it.accountHostId.equals(entry.accountHostId, ignoreCase = true))
+    }.coerceAtLeast(0)
 
     val folders = remember(
         state.sessions,
@@ -336,6 +366,9 @@ fun AntigravityChatScreen(
     val currentSessionCwd = state.sessions.firstOrNull { it.id == state.activeSessionId }?.cwd
         ?.takeIf { it.isNotBlank() }
         ?: state.activeCwd.orEmpty()
+    val gatewayStatsFetch: suspend () -> Result<DeviceSystemStats> = remember(vm) {
+        { vm.fetchGatewaySystemStats() }
+    }
     val heroCwd = normalizeAntigravityCwd(
         currentSessionCwd.ifBlank { entry.antigravityCwd.ifBlank { state.remoteHome } },
         state.remoteHome,
@@ -454,6 +487,7 @@ fun AntigravityChatScreen(
             }
             override fun onAccountToggle() {
                 accountPanelExpanded.value = !accountPanelExpanded.value
+                if (accountPanelExpanded.value) vm.refreshRemoteGatewayStatus()
             }
             override fun onAccountCollapse() {
                 accountPanelExpanded.value = false
@@ -487,10 +521,32 @@ fun AntigravityChatScreen(
                 rightSubpage.value = RemoteRightSubpage.FILES
                 rightSidebarNonce.value++
             }
+            override fun supportsTopBarRemoteTools(): Boolean = true
+            override fun onTopBarOpenTerminal() {
+                controller.openTerminal(controller.state.activeCwd)
+                rightSubpage.value = RemoteRightSubpage.TERMINAL
+                rightSidebarNonce.value++
+            }
+            override fun onTopBarOpenArtifacts() {
+                controller.refreshArtifacts()
+                rightSubpage.value = RemoteRightSubpage.ARTIFACTS
+                rightSidebarNonce.value++
+            }
             override fun onRightSidebarTabSelect(tab: String) {
                 rightSidebarTab.value = tab
             }
-            override fun onTopBarShowScreen() {}
+            override fun onTopBarShowScreen() {
+                if (vm.supportsHostScreenForActive()) {
+                    showHostScreenSheet = true
+                    vm.prepareHostScreenForViewing()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "远程屏幕需使用 QuayRemote 网关连接（acdRemote）",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
             override fun onSelectAgentPreset(presetId: String) {}
             override fun onRefreshAgentPresets() {}
         }
@@ -505,6 +561,8 @@ fun AntigravityChatScreen(
         accounts = accounts,
         selectedAccount = selectedAccount,
         accountPanelExpanded = accountPanelExpanded.value,
+        accountDisplayName = vm.quayAccountSession.email,
+        accountSignedIn = vm.quayAccountSession.isLoggedIn,
         currentSessionId = state.activeSessionId.orEmpty(),
         folders = folders,
         currentModelName = currentModelOption?.modelName
@@ -574,6 +632,9 @@ fun AntigravityChatScreen(
                 usageStats = null,
                 hostHome = state.remoteHome,
                 sessionCwd = currentSessionCwd,
+                hostLabel = entry.name,
+                hostRemoteUrl = entry.accountHostId.ifBlank { entry.url }.ifBlank { entry.sshHost },
+                onFetchGatewaySystemStats = gatewayStatsFetch,
                 remoteFiles = state.remoteFiles,
                 remoteFilesLoading = state.remoteFilesLoading,
                 remoteFilesError = state.remoteFilesError,
@@ -587,6 +648,19 @@ fun AntigravityChatScreen(
                 onCloseTerminal = { controller.closeTerminal() },
                 artifacts = artifacts,
                 onRefreshArtifacts = { controller.refreshArtifacts() },
+                hostScreenSection = {
+                    HostScreenSidebarCardForVm(
+                        vm = vm,
+                        hostKey = entry.id,
+                        hostHome = state.remoteHome,
+                        isUsageTabActive = rightSidebarTab.value == "usage",
+                        onOpenHomeFiles = {
+                            controller.browseRemoteFiles(currentSessionCwd)
+                            rightSubpage.value = RemoteRightSubpage.FILES
+                            rightSidebarNonce.value++
+                        },
+                    )
+                },
             )
         },
         messageContent = { listState, bottomPadding ->
@@ -732,15 +806,48 @@ fun AntigravityChatScreen(
                                         )
                                     }
                                     is DshChatModel.FlowEntry.ProcessGroup -> {
-                                        val curExpanded = expandedGroups[item.key] ?: false
+                                        val isLatestTurn = item.turn > 0 && item.turn == latestTurn
+                                        LaunchedEffect(item.key, item.closed, item.followedByFormalText, collapseTiming, transcriptView, isLatestTurn, state.running) {
+                                            if (DshChatModel.TranscriptViewMode.shouldClearManualExpansionOnClose(
+                                                    foldedReplies = foldedReplies,
+                                                    collapseTiming = collapseTiming,
+                                                    groupClosed = item.closed,
+                                                    isLatestTurn = isLatestTurn,
+                                                    running = state.running,
+                                                    followedByFormalText = item.followedByFormalText,
+                                                )
+                                            ) {
+                                                expandedGroups.remove(item.key)
+                                            }
+                                        }
+                                        val defaultOpen = DshChatModel.TranscriptViewMode.processGroupDefaultExpanded(
+                                            view = transcriptView,
+                                            foldedReplies = foldedReplies,
+                                            collapseTiming = collapseTiming,
+                                            groupClosed = item.closed,
+                                            isLatestTurn = isLatestTurn,
+                                            running = state.running,
+                                            memberCount = item.members.size,
+                                        )
+                                        val curExpanded = expandedGroups[item.key] ?: defaultOpen
                                         DshProcessGroupRow(
                                             group = item,
                                             expanded = curExpanded,
                                             onToggle = { expandedGroups[item.key] = !curExpanded },
                                             expandedTools = expandedTools,
                                             light = DshTheme.isLight,
-                                            view = DshChatModel.TranscriptViewMode.PARTIAL,
-                                            collapseToSummary = false,
+                                            view = transcriptView,
+                                            elapsedText = if (state.running && isLatestTurn) elapsedText else null,
+                                            collapseToSummary = DshChatModel.TranscriptViewMode.collapsesToSummary(
+                                                view = transcriptView,
+                                                foldedReplies = foldedReplies,
+                                                collapseTiming = collapseTiming,
+                                                groupClosed = item.closed,
+                                                isLatestTurn = isLatestTurn,
+                                                running = state.running,
+                                                expanded = curExpanded,
+                                                followedByFormalText = item.followedByFormalText,
+                                            ),
                                         )
                                     }
                                     is DshChatModel.FlowEntry.NoticeRow -> {
@@ -847,6 +954,15 @@ fun AntigravityChatScreen(
                     Text("关闭", color = LinkBlue)
                 }
             },
+        )
+    }
+
+    if (showHostScreenSheet) {
+        HostScreenControlSheet(
+            vm = vm,
+            hostKey = entry.id,
+            hostHome = state.remoteHome,
+            onDismiss = { showHostScreenSheet = false },
         )
     }
 }
@@ -1233,7 +1349,11 @@ internal fun buildAntigravityFolders(
 }
 
 private fun antigravityHostSubtitle(entry: GatewayEntry): String = when (entry.kind) {
-    ConnectionKind.HERMES -> "${entry.hermesGatewayUrl.ifBlank { entry.sshHost }} · Hermes"
+    ConnectionKind.HERMES -> when {
+        entry.hermesMode.equals("relay", ignoreCase = true) || entry.isGatewayRemoteTransport() ->
+            "${entry.accountHostId.ifBlank { entry.url }} · Hermes 中继"
+        else -> "${entry.hermesGatewayUrl.ifBlank { entry.sshHost }} · Hermes"
+    }
     ConnectionKind.ANTIGRAVITY -> if (entry.isGatewayRemoteTransport()) {
         "${entry.accountHostId.ifBlank { entry.url }} · Antigravity 网关"
     } else {

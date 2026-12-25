@@ -27,7 +27,7 @@ private data class DisplayModeOption(
 
 private val displayModeOptions = listOf(
     DisplayModeOption("hidden", "不展示", "全部折叠为一行，点开可查看全部轨迹"),
-    DisplayModeOption("partial", "展示部分", "展示最新 3 行，点开可查看全部轨迹"),
+    DisplayModeOption("partial", "展示部分", "展示最新 3 行；出现正式文本后收成一行"),
     DisplayModeOption("all", "全部展示", "全部轨迹内容不折叠展示"),
 )
 
@@ -76,7 +76,7 @@ internal fun WorkStepsSettings(
 
         SettingsCard(title = "会话流程收起") {
             Text(
-                "已完成的工具调用流程何时收成一行摘要；回答仍在生成时始终展示实时进度。",
+                "每次出现正式文本时，它之前已完成的工具调用流程立即收成一行摘要；正在执行的最后一段仍展示实时进度。下面的时机在没有正式文本打断时生效。",
                 color = TextGray,
                 fontSize = 12.5.sp,
                 lineHeight = 18.sp,

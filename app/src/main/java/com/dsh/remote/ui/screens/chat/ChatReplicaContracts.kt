@@ -331,6 +331,10 @@ interface ChatReplicaActions {
     fun onOpenFeedback() {}
     /** 顶栏三点二级菜单：打开远程主机文件页（与右侧栏「文件」一致）。 */
     fun onTopBarOpenFiles() {}
+    /** 顶栏三点二级菜单：是否提供远程终端 / 产物快捷入口（Codex、Antigravity 等桌面连接）。 */
+    fun supportsTopBarRemoteTools(): Boolean = false
+    fun onTopBarOpenTerminal() {}
+    fun onTopBarOpenArtifacts() {}
     /** 顶栏三点二级菜单：以应用内悬浮窗打开远程主屏幕。 */
     fun onTopBarShowScreen() {}
     fun onBannerClick() {}

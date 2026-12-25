@@ -1137,6 +1137,22 @@ fun ChatReplicaScreen(
                 animateOffsetTo(-rightSidebarWidthPx)
                 actions.onTopBarOpenFiles()
             },
+            onOpenTerminal = if (actions.supportsTopBarRemoteTools()) {
+                {
+                    showSidebar = false
+                    showRightSidebar = true
+                    animateOffsetTo(-rightSidebarWidthPx)
+                    actions.onTopBarOpenTerminal()
+                }
+            } else null,
+            onOpenArtifacts = if (actions.supportsTopBarRemoteTools()) {
+                {
+                    showSidebar = false
+                    showRightSidebar = true
+                    animateOffsetTo(-rightSidebarWidthPx)
+                    actions.onTopBarOpenArtifacts()
+                }
+            } else null,
             onShowScreen = { actions.onTopBarShowScreen() },
         )
 

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Delete
@@ -58,6 +59,7 @@ import com.dsh.remote.gateway.REMOTE_TRANSPORT_SSH
 import com.dsh.remote.gateway.buildSshHost
 import com.dsh.remote.gateway.extractFragmentPsk
 import com.dsh.remote.gateway.isGatewayRemoteTransport
+import com.dsh.remote.gateway.isHermesRelayTransport
 import com.dsh.remote.gateway.normalizeGatewayUrlAndToken
 import com.dsh.remote.gateway.parseSshHostParts
 import com.dsh.remote.quayremote.QuayRemoteModels
@@ -65,7 +67,9 @@ import com.dsh.remote.ui.GatewayViewModel
 import com.dsh.remote.ui.screens.antigravity.AntigravityChatScreen
 import com.dsh.remote.ui.screens.codex.CodexChatScreen
 import com.dsh.remote.ui.screens.hermes.HermesChatScreen
+import com.dsh.remote.ui.screens.chat.AgentBrandMark
 import com.dsh.remote.ui.screens.chat.BgBlack
+import com.dsh.remote.ui.screens.chat.toAgentBrand
 import com.dsh.remote.ui.screens.chat.BorderLight
 import com.dsh.remote.ui.screens.chat.BotAvatarPrefs
 import com.dsh.remote.ui.screens.chat.rememberBotAvatarSizeState
@@ -83,6 +87,7 @@ import com.dsh.remote.ui.screens.chat.BotAvatarSizeState
 import com.dsh.remote.ui.screens.chat.resolveComposerRunning
 import com.dsh.remote.ui.screens.chat.ChatReplicaUiState
 import com.dsh.remote.ui.screens.chat.ChipBg
+import com.dsh.remote.ui.screens.chat.DshTheme
 import com.dsh.remote.ui.screens.chat.GatewayChatReplicaDataSource
 import com.dsh.remote.ui.screens.chat.GatewayDisconnectedHero
 import com.dsh.remote.ui.screens.chat.PerformanceUsageSummary
@@ -435,21 +440,33 @@ fun GatewayApp(
             },
             onSelectDevice = { host, ticket ->
                 showQuayRemote = false
-                val deviceUrl = com.dsh.remote.quayremote.QuayRemoteModels.buildDeviceUrl(
-                    vm.getQuayBaseUrl(), host,
-                )
-                // 账号票据免密连接：直接建条目并用票据完成 E2EE 绑定，无需设备连接密码。
-                vm.addGatewayWithAccountTicket(
-                    name = host.displayName.ifBlank { host.hostId },
-                    url = deviceUrl,
-                    ticket = ticket,
-                    accountHostId = host.hostId,
-                )
-                android.widget.Toast.makeText(
-                    context,
-                    "正在免密连接：${host.displayName}",
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
+                if (!vm.connectRemoteHost(host, ticket)) {
+                    val deviceUrl = com.dsh.remote.quayremote.QuayRemoteModels.buildDeviceUrl(
+                        vm.getQuayBaseUrl(), host,
+                    )
+                    editingEntry = GatewayEntry(
+                        id = java.util.UUID.randomUUID().toString(),
+                        kind = ConnectionKind.HERMES,
+                        name = host.displayName.ifBlank { host.hostId },
+                        url = host.entryUrl.ifBlank { host.publicUrl }.ifBlank { deviceUrl },
+                        accountHostId = host.hostId,
+                        remoteTransport = REMOTE_TRANSPORT_GATEWAY,
+                        hermesMode = "relay",
+                        hermesScreenHostId = host.hostId,
+                    )
+                    android.widget.Toast.makeText(
+                        context,
+                        "请补全 Hermes 账号密码以连接：${host.displayName}",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    val label = host.agentLabel.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    android.widget.Toast.makeText(
+                        context,
+                        "正在免密连接：${host.displayName}$label",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
             },
         )
     }
@@ -490,16 +507,45 @@ fun GatewayApp(
         }
     }
 
+    val visibleHosts = vm.visibleConnectionHosts()
+    val handleSelectConnectionHost: (GatewayEntry) -> Unit = { target ->
+        if (target.kind == ConnectionKind.HERMES &&
+            target.isHermesRelayTransport() &&
+            (target.hermesUsername.isBlank() || target.hermesPassword.isBlank())
+        ) {
+            editingEntry = if (target.id.startsWith("remote:")) {
+                target.copy(id = java.util.UUID.randomUUID().toString())
+            } else {
+                target
+            }
+            android.widget.Toast.makeText(
+                toastContext,
+                "请补全 Hermes 账号密码以连接：${target.name}",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            vm.switchHost(target)
+        }
+    }
+    val handleEditConnectionHost: (GatewayEntry) -> Unit = { target ->
+        editingEntry = if (target.id.startsWith("remote:")) {
+            target.copy(id = java.util.UUID.randomUUID().toString())
+        } else {
+            target
+        }
+    }
+
     val activeCodex = vm.activeCodexEntry
     val activeCodexCtrl = vm.activeCodexController
     if (activeCodex != null && activeCodexCtrl != null) {
         CodexChatScreen(
+            vm = vm,
             entry = activeCodex,
             controller = activeCodexCtrl,
-            hosts = vm.registry.entries,
-            onSwitchHost = { target -> vm.switchHost(target) },
+            hosts = visibleHosts,
+            onSwitchHost = handleSelectConnectionHost,
             onAddHost = { showAddHostMenu = true },
-            onEditHost = { target -> editingEntry = target },
+            onEditHost = handleEditConnectionHost,
             onTestHost = { target -> vm.runTest(target) },
             onDisconnect = { vm.disconnectAndReturn() },
         )
@@ -510,12 +556,13 @@ fun GatewayApp(
     val activeAntigravityCtrl = vm.activeAntigravityController
     if (activeAntigravity != null && activeAntigravityCtrl != null) {
         AntigravityChatScreen(
+            vm = vm,
             entry = activeAntigravity,
             controller = activeAntigravityCtrl,
-            hosts = vm.registry.entries,
-            onSwitchHost = { target -> vm.switchHost(target) },
+            hosts = visibleHosts,
+            onSwitchHost = handleSelectConnectionHost,
             onAddHost = { showAddHostMenu = true },
-            onEditHost = { target -> editingEntry = target },
+            onEditHost = handleEditConnectionHost,
             onTestHost = { target -> vm.runTest(target) },
             onDisconnect = { vm.disconnectAndReturn() },
         )
@@ -525,11 +572,12 @@ fun GatewayApp(
     val activeHermes = vm.activeHermesEntry
     if (activeHermes != null) {
         HermesChatScreen(
+            vm = vm,
             entry = activeHermes,
-            hosts = vm.registry.entries,
-            onSwitchHost = { target -> vm.switchHost(target) },
+            hosts = visibleHosts,
+            onSwitchHost = handleSelectConnectionHost,
             onAddHost = { showAddHostMenu = true },
-            onEditHost = { target -> editingEntry = target },
+            onEditHost = handleEditConnectionHost,
             onDisconnect = { vm.disconnectAndReturn() },
         )
         return
@@ -595,11 +643,12 @@ fun GatewayApp(
         // 这几段都铺扫光骨架，而不是摆着上一份内容或一句空文案。
         val transcriptLoading = vm.switchingSessionId != null ||
             (selectedMode == ChatMode.BOT && vm.botModeLoading && activeBot == null)
-        var selectedAccount by remember(live) {
-            mutableStateOf(
-                vm.registry.entries.indexOfFirst { it.name == vm.activeEntryName }.coerceAtLeast(0)
-            )
-        }
+        val activeLiveEntry = vm.registry.find(live.entryId)
+        val activeLiveAccountHostId = activeLiveEntry?.accountHostId.orEmpty()
+        val selectedAccount = visibleHosts.indexOfFirst {
+            it.id == live.entryId ||
+                (it.accountHostId.isNotBlank() && it.accountHostId.equals(activeLiveAccountHostId, ignoreCase = true))
+        }.coerceAtLeast(0)
         val liveSessions by live.sessionsFlow.collectAsState()
         var summaries by remember(live) { mutableStateOf(live.sessionsFlow.value) }
         var sessionsVersion by remember(live) { mutableStateOf(0) }
@@ -777,11 +826,14 @@ fun GatewayApp(
             out
         }
         // 未连接设备显示「在线」/「离线」；当前已连接设备显示实际连接方式（「同域网连接」/「中继连接」）。
-        val accounts = remember(vm.registry, liveStatus, vm.remoteGatewayOnline, vm.quayAccountSession, vm.activeRouteLabel) {
+        val accounts = remember(visibleHosts, liveStatus, vm.remoteGatewayOnline, vm.quayAccountSession, vm.activeRouteLabel, activeLiveAccountHostId) {
             val connectedNow = liveStatus.startsWith("ready", ignoreCase = true)
-            vm.registry.entries.map { e ->
+            visibleHosts.map { e ->
                 val online = vm.isRemoteGatewayOnline(e)
-                val isCurrentConnected = connectedNow && e.id == live.entryId
+                val isCurrentConnected = connectedNow && (
+                    e.id == live.entryId ||
+                        (e.accountHostId.isNotBlank() && e.accountHostId.equals(activeLiveAccountHostId, ignoreCase = true))
+                    )
                 ReplicaAccount(
                     name = e.name,
                     subtitle = when (e.kind) {
@@ -796,10 +848,10 @@ fun GatewayApp(
                         } else {
                             "${e.sshHost} · Antigravity"
                         }
-                        ConnectionKind.HERMES -> if (e.hermesMode == "ssh") {
-                            "${e.sshHost} · Hermes"
-                        } else {
-                            "${e.hermesGatewayUrl} · Hermes"
+                        ConnectionKind.HERMES -> when {
+                            e.isHermesRelayTransport() -> "${e.accountHostId.ifBlank { e.url }} · Hermes 中继"
+                            e.hermesMode == "ssh" -> "${e.sshHost} · Hermes"
+                            else -> "${e.hermesGatewayUrl} · Hermes"
                         }
                         ConnectionKind.LOCAL -> if (e.localDshPort > 0) "127.0.0.1:${e.localDshPort} · 本机自托管" else "本机自托管 DSH"
                         ConnectionKind.GATEWAY -> e.url
@@ -820,6 +872,10 @@ fun GatewayApp(
         val latestWorkspaceState by rememberUpdatedState(workspaceState)
         // actions 是稳定闭包；BOT 模式快照要读最新值，避免主屏幕信息停留在旧对象
         val latestBotModeState by rememberUpdatedState(botModeState)
+        val latestVisibleHosts by rememberUpdatedState(visibleHosts)
+        val latestSelectHost by rememberUpdatedState(handleSelectConnectionHost)
+        val latestEditHost by rememberUpdatedState(handleEditConnectionHost)
+        val latestActiveHostId by rememberUpdatedState(activeLiveAccountHostId)
         // 稳定 actions 实例，避免流式输出或重绘导致 ChatReplicaScreen 无谓整屏重组
         val actions = remember(live, vm) {
             val reloadSessions: () -> Unit = { scope.launch { delay(1200); sessionsVersion++ } }
@@ -1050,15 +1106,16 @@ fun GatewayApp(
                 }
                 override fun onAccountCollapse() { accountPanelExpanded = false }
                 override fun onAccountSelect(index: Int) {
-                    selectedAccount = index
                     accountPanelExpanded = false
-                    val entry = vm.registry.entries.getOrNull(index) ?: return
-                    if (entry.name == vm.activeEntryName && vm.activeLive != null) return
-                    vm.switchHost(entry)
+                    val entry = latestVisibleHosts.getOrNull(index) ?: return
+                    val isSameActive = entry.id == live.entryId ||
+                        (entry.accountHostId.isNotBlank() && entry.accountHostId.equals(latestActiveHostId, ignoreCase = true))
+                    if (isSameActive && vm.activeLive != null) return
+                    latestSelectHost(entry)
                 }
                 override fun onAccountEdit(index: Int) {
                     accountPanelExpanded = false
-                    editingEntry = vm.registry.entries.getOrNull(index)
+                    latestVisibleHosts.getOrNull(index)?.let { latestEditHost(it) }
                 }
                 override fun onAccountLogin() {
                     accountPanelExpanded = false
@@ -1805,9 +1862,9 @@ fun GatewayApp(
 
     // 尚未完成建连（冷启动自动重连中 / 重试 / 无设备）：同样直接停留在主聊天界面，设置仍在左侧边栏内原位替换展开
     var offlineInput by remember { mutableStateOf("") }
-    val selectedIdx = vm.registry.entries.indexOfFirst { it.name == vm.activeEntryName }.coerceAtLeast(0)
-    val offlineAccounts = remember(vm.registry, vm.remoteGatewayOnline, vm.quayAccountSession) {
-        vm.registry.entries.map { e ->
+    val selectedIdx = visibleHosts.indexOfFirst { it.name == vm.activeEntryName }.coerceAtLeast(0)
+    val offlineAccounts = remember(visibleHosts, vm.remoteGatewayOnline, vm.quayAccountSession) {
+        visibleHosts.map { e ->
             val online = vm.isRemoteGatewayOnline(e)
             ReplicaAccount(
                 name = e.name,
@@ -1823,10 +1880,10 @@ fun GatewayApp(
                     } else {
                         "${e.sshHost} · Antigravity"
                     }
-                    ConnectionKind.HERMES -> if (e.hermesMode == "ssh") {
-                        "${e.sshHost} · Hermes"
-                    } else {
-                        "${e.hermesGatewayUrl} · Hermes"
+                    ConnectionKind.HERMES -> when {
+                        e.isHermesRelayTransport() -> "${e.accountHostId.ifBlank { e.url }} · Hermes 中继"
+                        e.hermesMode == "ssh" -> "${e.sshHost} · Hermes"
+                        else -> "${e.hermesGatewayUrl} · Hermes"
                     }
                     ConnectionKind.LOCAL -> if (e.localDshPort > 0) "127.0.0.1:${e.localDshPort} · 本机自托管" else "本机自托管 DSH"
                     ConnectionKind.GATEWAY -> e.url
@@ -1847,6 +1904,9 @@ fun GatewayApp(
             override fun cancel() {}
         }
     }
+    val latestOfflineVisibleHosts by rememberUpdatedState(visibleHosts)
+    val latestOfflineSelectHost by rememberUpdatedState(handleSelectConnectionHost)
+    val latestOfflineEditHost by rememberUpdatedState(handleEditConnectionHost)
     val offlineActions = remember(vm) {
         object : ChatReplicaActions {
             override fun onMenuClick() {}
@@ -1885,11 +1945,11 @@ fun GatewayApp(
             override fun onAccountCollapse() { accountPanelExpanded = false }
             override fun onAccountSelect(index: Int) {
                 accountPanelExpanded = false
-                vm.registry.entries.getOrNull(index)?.let { vm.switchHost(it) }
+                latestOfflineVisibleHosts.getOrNull(index)?.let { latestOfflineSelectHost(it) }
             }
             override fun onAccountEdit(index: Int) {
                 accountPanelExpanded = false
-                editingEntry = vm.registry.entries.getOrNull(index)
+                latestOfflineVisibleHosts.getOrNull(index)?.let { latestOfflineEditHost(it) }
             }
             override fun onAccountLogin() {
                 accountPanelExpanded = false
@@ -1932,7 +1992,9 @@ fun GatewayApp(
         rightSidebarTab = vm.rightSidebarTab,
         currentModelName = "选择模型",
         permissionLabel = "权限",
-        connectionBannerText = vm.connectionBannerText ?: if (vm.registry.entries.isEmpty()) "请先添加主机" else null,
+        connectionBannerText = vm.connectionBannerText ?: if (visibleHosts.isEmpty()) {
+            if (vm.quayAccountSession.isLoggedIn) "暂无已启动的 remote 节点" else "请先添加主机"
+        } else null,
         connectionBannerBusy = vm.connectionBannerBusy,
         connectionBannerSuccess = vm.connectionBannerSuccess,
         connectionBannerError = vm.connectionBannerError,
@@ -2388,6 +2450,7 @@ private fun AddDeviceDialog(
                 onE2ePskChange = { codexGatewayPsk = it },
                 allowInsecureTls = codexAllowInsecureTls,
                 onAllowInsecureTlsChange = { codexAllowInsecureTls = it },
+                expectedAgentType = "codex",
                 onAutoName = { suggested -> if (name.isBlank()) name = suggested },
             )
             Spacer(Modifier.height(10.dp))
@@ -3234,6 +3297,7 @@ private fun EditCodexDialog(vm: GatewayViewModel, entry: GatewayEntry, onDismiss
                 onE2ePskChange = { e2ePsk = it },
                 allowInsecureTls = allowInsecureTls,
                 onAllowInsecureTlsChange = { allowInsecureTls = it },
+                expectedAgentType = "codex",
                 onAutoName = { suggested -> if (name.isBlank()) name = suggested },
             )
             Spacer(Modifier.height(10.dp))
@@ -3519,6 +3583,7 @@ private fun AntigravityDeviceDialog(
                 onE2ePskChange = { e2ePsk = it },
                 allowInsecureTls = allowInsecureTls,
                 onAllowInsecureTlsChange = { allowInsecureTls = it },
+                expectedAgentType = "antigravity",
                 onAutoName = { suggested -> if (name.isBlank()) name = suggested },
             )
             Spacer(Modifier.height(10.dp))
@@ -3762,20 +3827,21 @@ private fun AgentGatewayConfigSection(
     onE2ePskChange: (String) -> Unit,
     allowInsecureTls: Boolean,
     onAllowInsecureTlsChange: (Boolean) -> Unit,
+    expectedAgentType: String = "",
     onAutoName: (String) -> Unit,
 ) {
     val inputColors = themedInputColors()
     val fieldShape = RoundedCornerShape(14.dp)
     val acctSession = vm.quayAccountSession
-    var hosts by remember(acctSession.email) { mutableStateOf<List<QuayRemoteModels.Host>>(emptyList()) }
-    var loadingHosts by remember(acctSession.email) { mutableStateOf(false) }
+    var hosts by remember(acctSession.email, expectedAgentType) { mutableStateOf<List<QuayRemoteModels.Host>>(emptyList()) }
+    var loadingHosts by remember(acctSession.email, expectedAgentType) { mutableStateOf(false) }
     var showManual by remember { mutableStateOf(accountHostId.isBlank() && gatewayUrl.isNotBlank()) }
     var showSecret by remember { mutableStateOf(false) }
 
-    LaunchedEffect(acctSession.isLoggedIn, acctSession.sessionCookie) {
+    LaunchedEffect(acctSession.isLoggedIn, acctSession.sessionCookie, expectedAgentType) {
         if (acctSession.isLoggedIn) {
             loadingHosts = true
-            hosts = runCatching { vm.loadQuayAccountHosts() }.getOrDefault(emptyList())
+            hosts = runCatching { vm.loadQuayAccountHosts(expectedAgentType) }.getOrDefault(emptyList())
             loadingHosts = false
         } else {
             hosts = emptyList()
@@ -3820,7 +3886,11 @@ private fun AgentGatewayConfigSection(
                 Text("正在读取账号下的在线宿主机…", fontSize = 11.5.sp, color = TextGray)
             } else if (hosts.isEmpty()) {
                 Text(
-                    text = "账号下暂未发现宿主机，请先在电脑运行 DSH 远程模块或 `node src/agent-host-cli.mjs up`。",
+                    text = if (expectedAgentType.isNotBlank()) {
+                        "账号下暂无已启动的 $expectedAgentType remote 节点，请先在电脑启动并登录对应 Agent。"
+                    } else {
+                        "账号下暂无已启动的 remote 节点，请先在电脑启动并登录对应 Agent。"
+                    },
                     fontSize = 11.5.sp,
                     color = TextGray,
                 )
@@ -3850,21 +3920,34 @@ private fun AgentGatewayConfigSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (host.online) Color(0xFF22C55E) else Color(0xFF9CA3AF)),
+                            AgentBrandMark(
+                                brand = host.connectionKind.toAgentBrand(),
+                                light = DshTheme.isLight,
+                                size = 18.dp,
                             )
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = host.displayName,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isSel) LinkBlue else TextWhite,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = host.displayName,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isSel) LinkBlue else TextWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (host.agentLabel.isNotBlank()) {
+                                        Text(
+                                            text = host.agentLabel,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = LinkBlue,
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = buildString {
                                         append(host.hostId)
@@ -3950,7 +4033,111 @@ private fun AgentGatewayConfigSection(
     }
 }
 
-/** 添加 / 编辑 Hermes Agent 连接：网关直连（Dashboard URL）或 SSH 隧道到远端 Dashboard。 */
+/** Hermes 远程屏幕宿主选择：复用 QuayRemote 账号下的 acdRemote 设备。 */
+@Composable
+private fun QuayRemoteScreenHostPicker(
+    vm: GatewayViewModel,
+    selectedHostId: String,
+    onSelect: (String) -> Unit,
+) {
+    val acctSession = vm.quayAccountSession
+    var hosts by remember(acctSession.email) { mutableStateOf<List<QuayRemoteModels.Host>>(emptyList()) }
+    var loadingHosts by remember(acctSession.email) { mutableStateOf(false) }
+    LaunchedEffect(acctSession.isLoggedIn, acctSession.sessionCookie) {
+        if (acctSession.isLoggedIn) {
+            loadingHosts = true
+            hosts = runCatching { vm.loadQuayAccountHosts() }.getOrDefault(emptyList())
+            loadingHosts = false
+        } else {
+            hosts = emptyList()
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = ChipBg,
+        border = BorderStroke(1.dp, BorderLight),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                !acctSession.isLoggedIn -> Text(
+                    text = "未登录 QuayRemote 账号：请先登录后再选择 acdRemote 设备；不选择也可正常保存 Hermes 连接。",
+                    fontSize = 11.5.sp,
+                    color = TextGray,
+                )
+                loadingHosts -> Text("正在读取账号下的 acdRemote / 宿主机…", fontSize = 11.5.sp, color = TextGray)
+                hosts.isEmpty() -> Text(
+                    text = "账号下暂未发现宿主机，请先在电脑启动并登录 acdRemote。",
+                    fontSize = 11.5.sp,
+                    color = TextGray,
+                )
+                else -> hosts.forEach { host ->
+                    val isSel = selectedHostId.equals(host.hostId, ignoreCase = true)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSel) LinkBlue.copy(alpha = 0.14f) else SurfaceWhite,
+                        border = BorderStroke(1.dp, if (isSel) LinkBlue else BorderLight),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(if (isSel) "" else host.hostId) },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        ) {
+                            AgentBrandMark(
+                                brand = host.connectionKind.toAgentBrand(),
+                                light = DshTheme.isLight,
+                                size = 18.dp,
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = host.displayName,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isSel) LinkBlue else TextWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (host.agentLabel.isNotBlank()) {
+                                        Text(
+                                            text = host.agentLabel,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = LinkBlue,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = buildString {
+                                        append(host.hostId)
+                                        if (host.lanEndpoints.isNotEmpty()) append(" · 支持局域网直连")
+                                    },
+                                    fontSize = 11.sp,
+                                    color = TextGray,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (isSel) {
+                                Icon(Icons.Filled.Check, contentDescription = null, tint = LinkBlue, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 添加 / 编辑 Hermes Agent 连接：QuayRemote E2EE 中继、Dashboard 直连或 SSH 隧道。 */
 @Composable
 private fun HermesDeviceDialog(
     vm: GatewayViewModel,
@@ -3962,12 +4149,26 @@ private fun HermesDeviceDialog(
         parseSshHostParts(editing?.sshHost.orEmpty())
     }
     var mode by remember(editing?.id) {
-        mutableStateOf(if (editing?.hermesMode == "ssh") "ssh" else "gateway")
+        mutableStateOf(
+            when {
+                editing != null && editing.isHermesRelayTransport() -> "relay"
+                editing?.hermesMode == "ssh" -> "ssh"
+                editing != null -> "gateway"
+                vm.quayAccountSession.isLoggedIn -> "relay"
+                else -> "gateway"
+            },
+        )
     }
     var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
     var gatewayUrl by remember(editing?.id) { mutableStateOf(editing?.hermesGatewayUrl.orEmpty()) }
+    var relayAccountHostId by remember(editing?.id) { mutableStateOf(editing?.accountHostId.orEmpty()) }
+    var relayUrl by remember(editing?.id) { mutableStateOf(editing?.url.orEmpty()) }
+    var relayPassword by remember(editing?.id) { mutableStateOf(editing?.connectPassword.orEmpty()) }
+    var relayPsk by remember(editing?.id) { mutableStateOf(editing?.e2ePsk.orEmpty()) }
+    var relayAllowInsecureTls by remember(editing?.id) { mutableStateOf(editing?.allowInsecureTls == true) }
     var hermesUser by remember(editing?.id) { mutableStateOf(editing?.hermesUsername.orEmpty()) }
     var hermesPassword by remember(editing?.id) { mutableStateOf(editing?.hermesPassword.orEmpty()) }
+    var screenHostId by remember(editing?.id) { mutableStateOf(editing?.hermesScreenHostId.orEmpty()) }
     var showHermesPassword by remember { mutableStateOf(false) }
 
     var sshUser by remember(editing?.id) { mutableStateOf(initUser) }
@@ -3989,15 +4190,20 @@ private fun HermesDeviceDialog(
     val inputColors = themedInputColors()
     val fieldShape = RoundedCornerShape(14.dp)
     val composedSshHost = remember(sshUser, sshHost, sshPort) { buildSshHost(sshUser, sshHost, sshPort) }
-    val canSubmit = if (mode == "gateway") {
-        gatewayUrl.isNotBlank() && hermesUser.isNotBlank() && hermesPassword.isNotBlank()
-    } else {
-        composedSshHost.isNotBlank() && hermesUser.isNotBlank() && hermesPassword.isNotBlank()
+    val canSubmit = when (mode) {
+        "relay" -> {
+            val hasRelayTarget = relayAccountHostId.isNotBlank() ||
+                (normalizeGatewayUrlAndToken(relayUrl).first.isNotBlank() &&
+                    (relayPassword.isNotBlank() || relayPsk.isNotBlank() || extractFragmentPsk(relayUrl).isNotBlank()))
+            hasRelayTarget && hermesUser.isNotBlank() && hermesPassword.isNotBlank()
+        }
+        "gateway" -> gatewayUrl.isNotBlank() && hermesUser.isNotBlank() && hermesPassword.isNotBlank()
+        else -> composedSshHost.isNotBlank() && hermesUser.isNotBlank() && hermesPassword.isNotBlank()
     }
 
     StyledDeviceDialogCard(
         title = if (editing == null) "添加 Hermes 实例" else "编辑 Hermes 实例",
-        subtitle = "网关直连或 SSH 隧道连接 Hermes Dashboard，复用统一聊天与工作轨迹",
+        subtitle = "QuayRemote 中继（E2EE）、直连或 SSH 隧道，中继内层仍强制校验 Hermes 账号密码",
         onDismiss = onDismiss,
     ) {
         Surface(
@@ -4007,13 +4213,37 @@ private fun HermesDeviceDialog(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(modifier = Modifier.fillMaxWidth().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ModeTabButton(mode == "gateway", "网关连接", Icons.Filled.Public, Modifier.weight(1f)) { mode = "gateway" }
-                ModeTabButton(mode == "ssh", "SSH 连接", Icons.Filled.Computer, Modifier.weight(1f)) { mode = "ssh" }
+                ModeTabButton(mode == "relay", "中继 E2EE", Icons.Filled.Cloud, Modifier.weight(1f)) { mode = "relay" }
+                ModeTabButton(mode == "gateway", "直连", Icons.Filled.Public, Modifier.weight(1f)) { mode = "gateway" }
+                ModeTabButton(mode == "ssh", "SSH", Icons.Filled.Computer, Modifier.weight(1f)) { mode = "ssh" }
             }
         }
         Spacer(Modifier.height(10.dp))
 
-        if (mode == "gateway") {
+        if (mode == "relay") {
+            AgentGatewayConfigSection(
+                vm = vm,
+                accountHostId = relayAccountHostId,
+                onAccountHostIdChange = { relayAccountHostId = it },
+                gatewayUrl = relayUrl,
+                onGatewayUrlChange = { relayUrl = it },
+                connectPassword = relayPassword,
+                onConnectPasswordChange = { relayPassword = it },
+                e2ePsk = relayPsk,
+                onE2ePskChange = { relayPsk = it },
+                allowInsecureTls = relayAllowInsecureTls,
+                onAllowInsecureTlsChange = { relayAllowInsecureTls = it },
+                expectedAgentType = "hermes",
+                onAutoName = { suggested -> if (name.isBlank()) name = suggested },
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "外层复用 QuayRemote 端到端加密（同局域网直连优先 + 多中继自动容灾），内层仍强制验证宿主机 Hermes 账号密码（dashboard.basic_auth），并自动复用该电脑的主屏幕。",
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = TextGray,
+            )
+        } else if (mode == "gateway") {
             OutlinedTextField(
                 value = gatewayUrl,
                 onValueChange = { gatewayUrl = it },
@@ -4160,13 +4390,31 @@ private fun HermesDeviceDialog(
             }
         }
 
+        if (mode != "relay") {
+            Spacer(Modifier.height(12.dp))
+            Text("远程屏幕（acdRemote，可选）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextWhite)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "选择同一 QuayRemote 账号下运行 acdRemote 的电脑，Hermes 会话页即可查看并接管其主屏幕；不选则仅使用聊天功能。",
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = TextGray,
+            )
+            Spacer(Modifier.height(6.dp))
+            QuayRemoteScreenHostPicker(
+                vm = vm,
+                selectedHostId = screenHostId,
+                onSelect = { screenHostId = it },
+            )
+        }
+
         Spacer(Modifier.height(14.dp))
-        Text("Sign In", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextWhite)
+        Text(if (mode == "relay") "Hermes 账号密码认证" else "Sign In", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextWhite)
         Spacer(Modifier.height(6.dp))
         OutlinedTextField(
             value = hermesUser,
             onValueChange = { hermesUser = it },
-            label = { Text("Dashboard 用户名") },
+            label = { Text(if (mode == "relay") "Hermes 用户名" else "Dashboard 用户名") },
             singleLine = true,
             shape = fieldShape,
             colors = inputColors,
@@ -4176,7 +4424,7 @@ private fun HermesDeviceDialog(
         OutlinedTextField(
             value = hermesPassword,
             onValueChange = { hermesPassword = it },
-            label = { Text("Dashboard 密码") },
+            label = { Text(if (mode == "relay") "Hermes 密码" else "Dashboard 密码") },
             singleLine = true,
             shape = fieldShape,
             colors = inputColors,
@@ -4220,6 +4468,10 @@ private fun HermesDeviceDialog(
                 onClick = {
                     val sshPwd = if (!useKeyAuth) sshPassword else ""
                     val key = if (useKeyAuth) selectedKey else ""
+                    val isRelay = mode == "relay"
+                    val cleanRelayHostId = relayAccountHostId.trim().trim('/')
+                    val (cleanRelayUrl, _) = normalizeGatewayUrlAndToken(relayUrl)
+                    val cleanRelayPsk = relayPsk.trim().ifBlank { extractFragmentPsk(relayUrl) }
                     if (editing == null) {
                         val hadActive = vm.activeLive != null || vm.activeCodexEntry != null ||
                             vm.activeAntigravityEntry != null || vm.activeHermesEntry != null
@@ -4234,6 +4486,13 @@ private fun HermesDeviceDialog(
                             dashboardPort = dashboardPort.toIntOrNull() ?: 9119,
                             hermesUsername = hermesUser,
                             hermesPassword = hermesPassword,
+                            screenHostId = if (isRelay) cleanRelayHostId else screenHostId,
+                            remoteTransport = if (isRelay) REMOTE_TRANSPORT_GATEWAY else REMOTE_TRANSPORT_SSH,
+                            url = if (isRelay) cleanRelayUrl else "",
+                            accountHostId = if (isRelay) cleanRelayHostId else "",
+                            connectPassword = if (isRelay) relayPassword else "",
+                            e2ePsk = if (isRelay) cleanRelayPsk else "",
+                            allowInsecureTls = if (isRelay) relayAllowInsecureTls else false,
                         )
                         onDismiss()
                         val currentId = vm.activeLive?.entryId ?: vm.activeCodexEntry?.id
@@ -4243,17 +4502,28 @@ private fun HermesDeviceDialog(
                         vm.updateLive(
                             editing.copy(
                                 name = name.trim().ifBlank {
-                                    if (mode == "ssh") composedSshHost else gatewayUrl.trim()
+                                    when (mode) {
+                                        "relay" -> cleanRelayHostId.ifBlank { cleanRelayUrl.ifBlank { "Hermes 中继" } }
+                                        "ssh" -> composedSshHost
+                                        else -> gatewayUrl.trim()
+                                    }
                                 },
                                 hermesMode = mode,
-                                hermesGatewayUrl = gatewayUrl.trim(),
+                                hermesGatewayUrl = if (mode == "gateway") gatewayUrl.trim() else "",
                                 sshHost = if (mode == "ssh") composedSshHost else "",
-                                password = sshPwd,
-                                keyName = key,
+                                password = if (mode == "ssh") sshPwd else "",
+                                keyName = if (mode == "ssh") key else "",
                                 hermesDashboardHost = dashboardHost.trim().ifBlank { "127.0.0.1" },
                                 hermesDashboardPort = dashboardPort.toIntOrNull() ?: 9119,
                                 hermesUsername = hermesUser.trim(),
                                 hermesPassword = hermesPassword,
+                                hermesScreenHostId = if (isRelay) cleanRelayHostId else screenHostId.trim().trim('/'),
+                                remoteTransport = if (isRelay) REMOTE_TRANSPORT_GATEWAY else REMOTE_TRANSPORT_SSH,
+                                url = if (isRelay) cleanRelayUrl else "",
+                                accountHostId = if (isRelay) cleanRelayHostId else "",
+                                connectPassword = if (isRelay) relayPassword else "",
+                                e2ePsk = if (isRelay) cleanRelayPsk else "",
+                                allowInsecureTls = if (isRelay) relayAllowInsecureTls else false,
                             ),
                         )
                         onDismiss()

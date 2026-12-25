@@ -73,8 +73,8 @@ enum class RemoteRightSubpage {
 }
 
 /**
- * 复用 DSH 现有 [ReplicaRightSidebar] 两栏结构（轨迹 / 性能用量），
- * 并在顶部提供「文件 / 终端 / 产物」入口卡片与侧滑子页，完整对齐 DSH 右侧栏体验。
+ * 与 DSH 连接完全一致的 [ReplicaRightSidebar] 两栏侧栏（轨迹 / 性能用量），
+ * 其中性能用量页复用物理主屏幕与主机信息卡片；文件 / 终端 / 产物作为子页由顶栏菜单进入。
  */
 @Composable
 fun RemoteDesktopRightSidebar(
@@ -90,6 +90,13 @@ fun RemoteDesktopRightSidebar(
     usageStats: LiveSession.SessionUsageStats?,
     hostHome: String,
     sessionCwd: String,
+    hostLabel: String = "",
+    hostRemoteUrl: String? = null,
+    speedText: String? = null,
+    cacheHitText: String? = null,
+    totalText: String? = null,
+    activeContextWindow: Long? = null,
+    onFetchGatewaySystemStats: (suspend () -> Result<DeviceSystemStats>)? = null,
     remoteFiles: RemoteFileListing?,
     remoteFilesLoading: Boolean,
     remoteFilesError: String?,
@@ -103,6 +110,7 @@ fun RemoteDesktopRightSidebar(
     onCloseTerminal: () -> Unit,
     artifacts: List<RemoteArtifactDisplay>,
     onRefreshArtifacts: () -> Unit = {},
+    hostScreenSection: (@Composable () -> Unit)? = null,
 ) {
     Box(
         modifier = Modifier
@@ -111,60 +119,28 @@ fun RemoteDesktopRightSidebar(
     ) {
         when (activeSubpage) {
             RemoteRightSubpage.NONE -> {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // 入口卡片栏：复用 DSH 风格，一键进入 文件 / 终端 / 产物 子页
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        RightToolEntryChip(
-                            label = "文件",
-                            badge = null,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                onBrowseFiles(sessionCwd.ifBlank { hostHome.ifBlank { null } })
-                                onSubpageChange(RemoteRightSubpage.FILES)
-                            },
-                        )
-                        RightToolEntryChip(
-                            label = "终端",
-                            badge = if (terminalRunning) "●" else null,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                onOpenTerminal()
-                                onSubpageChange(RemoteRightSubpage.TERMINAL)
-                            },
-                        )
-                        RightToolEntryChip(
-                            label = "产物",
-                            badge = if (artifacts.isNotEmpty()) artifacts.size.toString() else null,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                onRefreshArtifacts()
-                                onSubpageChange(RemoteRightSubpage.ARTIFACTS)
-                            },
-                        )
-                    }
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        ReplicaRightSidebar(
-                            modifier = Modifier.fillMaxSize(),
-                            events = emptyList(),
-                            items = traceChatItems,
-                            hasMoreHistory = hasMoreHistory,
-                            onLoadOlderHistory = onLoadOlderHistory,
-                            turns = turns,
-                            steps = steps,
-                            usageStats = usageStats,
-                            selectedTab = selectedTab,
-                            onSelectTab = onSelectTab,
-                            hostHome = hostHome,
-                            sessionCwd = sessionCwd,
-                        )
-                    }
-                }
+                ReplicaRightSidebar(
+                    modifier = Modifier.fillMaxSize(),
+                    events = emptyList(),
+                    items = traceChatItems,
+                    hasMoreHistory = hasMoreHistory,
+                    onLoadOlderHistory = onLoadOlderHistory,
+                    turns = turns,
+                    steps = steps,
+                    speedText = speedText,
+                    cacheHitText = cacheHitText,
+                    totalText = totalText,
+                    usageStats = usageStats,
+                    activeContextWindow = activeContextWindow,
+                    selectedTab = selectedTab,
+                    onSelectTab = onSelectTab,
+                    hostLabel = hostLabel,
+                    hostHome = hostHome,
+                    hostRemoteUrl = hostRemoteUrl,
+                    sessionCwd = sessionCwd,
+                    onFetchGatewaySystemStats = onFetchGatewaySystemStats,
+                    hostScreenSection = hostScreenSection,
+                )
             }
             RemoteRightSubpage.FILES -> {
                 RemoteFilesSubpage(
@@ -193,45 +169,6 @@ fun RemoteDesktopRightSidebar(
                     onRefresh = onRefreshArtifacts,
                     onReadFileBytes = onReadFileBytes,
                     onBack = { onSubpageChange(RemoteRightSubpage.NONE) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RightToolEntryChip(
-    label: String,
-    badge: String?,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = SurfaceWhite,
-        border = BorderStroke(1.dp, BorderLight),
-        modifier = modifier.clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = TextWhite,
-                maxLines = 1,
-            )
-            if (!badge.isNullOrBlank()) {
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = badge,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = LinkBlue,
-                    maxLines = 1,
                 )
             }
         }

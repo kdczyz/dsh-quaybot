@@ -145,17 +145,82 @@ internal class AntigravityTrajectoryBuffer(
 
     @Synchronized
     fun seed(snapshot: AntigravityConnectClient.TrajectorySnapshot, overwriteExisting: Boolean = true): Boolean {
-        if (!overwriteExisting && steps.isNotEmpty()) return false
+        if (!overwriteExisting && steps.isNotEmpty()) {
+            // 若流的首帧是稀疏补丁，steps 前段可能留有 null 空洞；此时补齐空洞但不覆盖流已写入的新步骤
+            val hasNullHoles = steps.any { it == null }
+            val needsMeta = (trajectoryId.isBlank() && snapshot.trajectoryId.isNotBlank()) ||
+                (status.isBlank() && snapshot.status.isNotBlank())
+            if (!hasNullHoles && !needsMeta) return false
+            var changed = false
+            if (trajectoryId.isBlank() && snapshot.trajectoryId.isNotBlank()) {
+                trajectoryId = snapshot.trajectoryId
+                changed = true
+            }
+            if (status.isBlank() && snapshot.status.isNotBlank()) {
+                status = snapshot.status
+                fullyIdle = !isStatusActive(snapshot.status)
+                changed = true
+            }
+            if (hasNullHoles) {
+                for (i in snapshot.steps.indices) {
+                    val idx = snapshot.stepIndices.getOrNull(i) ?: i
+                    if (idx < 0) continue
+                    while (steps.size <= idx) steps.add(null)
+                    if (steps[idx] == null) {
+                        steps[idx] = snapshot.steps[i]
+                        changed = true
+                    }
+                }
+                val nextTotal = maxOf(totalSteps, snapshot.numTotalSteps, steps.size)
+                if (nextTotal != totalSteps) {
+                    totalSteps = nextTotal
+                    changed = true
+                }
+            }
+            return changed
+        }
         if (snapshot.trajectoryId.isNotBlank()) trajectoryId = snapshot.trajectoryId
-        if (snapshot.status.isNotBlank()) status = snapshot.status
+        if (snapshot.status.isNotBlank()) {
+            status = snapshot.status
+            fullyIdle = !isStatusActive(snapshot.status)
+        }
         steps.clear()
-        steps.addAll(snapshot.steps)
+        if (snapshot.stepIndices.size == snapshot.steps.size && snapshot.stepIndices.isNotEmpty()) {
+            for (i in snapshot.steps.indices) {
+                val idx = snapshot.stepIndices[i]
+                if (idx < 0) continue
+                while (steps.size <= idx) steps.add(null)
+                steps[idx] = snapshot.steps[i]
+            }
+        } else {
+            steps.addAll(snapshot.steps)
+        }
         totalSteps = maxOf(snapshot.numTotalSteps, steps.size)
         return true
     }
 
     @Synchronized
     fun stepCount(): Int = steps.size
+
+    @Synchronized
+    fun hasGaps(): Boolean = steps.any { it == null }
+
+    /** 返回最早的仍处于运行/等待态的步骤索引，供增量拉取扩大回看窗口避免漏更新。 */
+    @Synchronized
+    fun firstRunningStepIndex(): Int {
+        for (i in steps.indices) {
+            val st = steps[i]?.agsStr("status")?.uppercase().orEmpty()
+            if (st.contains("RUNNING") || st.contains("PENDING") || st.contains("GENERATING") || st.contains("WAITING")) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    private fun isStatusActive(raw: String): Boolean {
+        val s = raw.uppercase()
+        return s.contains("RUNNING") || s.contains("IN_PROGRESS") || s == "ACTIVE"
+    }
 
     /**
      * 合并一条 `StreamAgentStateUpdatesResponse` 帧；返回 `true` 表示轨迹步骤或运行状态有实际变化。
@@ -171,27 +236,44 @@ internal class AntigravityTrajectoryBuffer(
                 changed = true
             }
         }
-        val mainTraj = update.agsObj("mainTrajectoryUpdate")
+        val mainTraj = update.agsObj("mainTrajectoryUpdate") ?: update.agsObj("trajectoryUpdate")
         val nextStatus = mainTraj?.agsStr("status")?.takeIf { it.isNotBlank() }
             ?: update.agsStr("status")?.takeIf { it.isNotBlank() }
+            ?: update.agsStr("runStatus")?.takeIf { it.isNotBlank() }
         if (nextStatus != null && nextStatus != status) {
             status = nextStatus
             changed = true
         }
-        val nextIdle = mainTraj?.agsBool("fullyIdle") ?: update.agsBool("fullyIdle")
+        val nextIdle = mainTraj?.agsBool("fullyIdle")
+            ?: update.agsBool("fullyIdle")
+            ?: mainTraj?.agsBool("notFullyIdle")?.let { !it }
+            ?: update.agsBool("notFullyIdle")?.let { !it }
         if (nextIdle != null && nextIdle != fullyIdle) {
             fullyIdle = nextIdle
             changed = true
         }
+        // 仅推送 fullyIdle 变化而未携带 status 字段时，同步校正 status，避免旧 RUNNING 一直遮蔽空闲态
+        if (nextIdle != null && nextStatus == null) {
+            if (nextIdle && isStatusActive(status)) {
+                status = "CASCADE_RUN_STATUS_IDLE"
+                changed = true
+            } else if (!nextIdle && !isStatusActive(status)) {
+                status = "CASCADE_RUN_STATUS_RUNNING"
+                changed = true
+            }
+        }
 
-        val stepsUpdate = mainTraj?.agsObj("stepsUpdate")
+        val stepsUpdate = mainTraj?.agsObj("stepsUpdate") ?: update.agsObj("stepsUpdate")
         if (stepsUpdate != null) {
             val patchSteps = stepsUpdate.agsArr("steps")?.agsObjects().orEmpty()
             val indices = stepsUpdate.agsArr("indices")
                 ?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
                 .orEmpty()
             val totalLen = stepsUpdate.agsLong("totalLength")?.toInt()
-            val startOffset = stepsUpdate.agsObj("pageBounds")?.agsLong("startIndex")?.toInt()?.coerceAtLeast(0) ?: 0
+            val startOffset = (
+                stepsUpdate.agsObj("pageBounds")?.agsLong("startIndex")
+                    ?: stepsUpdate.agsLong("startIndex")
+                )?.toInt()?.coerceAtLeast(0) ?: 0
 
             if (patchSteps.isNotEmpty()) {
                 if (indices.size == patchSteps.size) {
@@ -223,22 +305,57 @@ internal class AntigravityTrajectoryBuffer(
                 totalSteps = steps.size
                 changed = true
             }
+        } else {
+            // 兼容整段 trajectory.steps 直接下发的快照帧
+            val fullSteps = (mainTraj?.agsObj("trajectory") ?: update.agsObj("trajectory"))
+                ?.agsArr("steps")?.agsObjects().orEmpty()
+            if (fullSteps.isNotEmpty()) {
+                steps.clear()
+                steps.addAll(fullSteps)
+                totalSteps = fullSteps.size
+                changed = true
+            }
         }
         return changed
     }
 
     /** 合并 `GetCascadeTrajectorySteps(stepOffset)` 增量响应。 */
     @Synchronized
-    fun applyIncrementalSteps(stepOffset: Int, tailSteps: List<JsonObject>): Boolean {
-        if (tailSteps.isEmpty()) return false
-        val base = stepOffset.coerceAtLeast(0)
-        for (i in tailSteps.indices) {
-            val idx = base + i
-            while (steps.size <= idx) steps.add(null)
-            steps[idx] = tailSteps[i]
+    fun applyIncrementalSteps(
+        stepOffset: Int,
+        tailSteps: List<JsonObject>,
+        totalStepsHint: Int? = null,
+        statusHint: String? = null,
+    ): Boolean {
+        var changed = false
+        if (!statusHint.isNullOrBlank() && statusHint != status) {
+            status = statusHint
+            fullyIdle = !isStatusActive(statusHint)
+            changed = true
         }
-        totalSteps = maxOf(totalSteps, steps.size)
-        return true
+        if (tailSteps.isNotEmpty()) {
+            val base = stepOffset.coerceAtLeast(0)
+            for (i in tailSteps.indices) {
+                val idx = base + i
+                while (steps.size <= idx) steps.add(null)
+                steps[idx] = tailSteps[i]
+            }
+            changed = true
+        }
+        if (totalStepsHint != null && totalStepsHint >= 0) {
+            while (steps.size > totalStepsHint) {
+                steps.removeAt(steps.size - 1)
+                changed = true
+            }
+            if (totalSteps != totalStepsHint) {
+                totalSteps = totalStepsHint
+                changed = true
+            }
+        } else if (steps.size > totalSteps) {
+            totalSteps = steps.size
+            changed = true
+        }
+        return changed
     }
 
     @Synchronized
@@ -249,12 +366,20 @@ internal class AntigravityTrajectoryBuffer(
             fullyIdle == false -> "CASCADE_RUN_STATUS_RUNNING"
             else -> ""
         }
+        val nonNullSteps = ArrayList<JsonObject>(steps.size)
+        val nonNullIndices = ArrayList<Int>(steps.size)
+        for (i in steps.indices) {
+            val step = steps[i] ?: continue
+            nonNullSteps.add(step)
+            nonNullIndices.add(i)
+        }
         return AntigravityConnectClient.TrajectorySnapshot(
             cascadeId = cascadeId,
             trajectoryId = trajectoryId,
             status = effectiveStatus,
-            steps = steps.filterNotNull(),
+            steps = nonNullSteps,
             numTotalSteps = maxOf(totalSteps, steps.size),
+            stepIndices = nonNullIndices,
         )
     }
 }
@@ -491,6 +616,7 @@ class AntigravityConnectClient(
         val status: String,
         val steps: List<JsonObject>,
         val numTotalSteps: Int,
+        val stepIndices: List<Int> = emptyList(),
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

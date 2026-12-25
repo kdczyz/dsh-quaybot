@@ -1053,10 +1053,18 @@ private fun RemoteMessageListContent(
                 }
                 is DshChatModel.FlowEntry.ProcessGroup -> {
                     val isLatestTurn = entry.turn > 0 && entry.turn == latestTurn
-                    // 「收起后显示的回复」= 仅最终回答 且 时机=回答结束后：组刚结束就清掉流式期间
-                    // 的手动展开态，让它回到摘要；其它组合（全部回复 / next-input）保持不动。
-                    LaunchedEffect(entry.key, entry.closed, collapseTiming, transcriptView, isLatestTurn, running) {
-                        if (DshChatModel.TranscriptViewMode.shouldClearManualExpansionOnClose(foldedReplies, collapseTiming, entry.closed, isLatestTurn, running)) {
+                    // 旧流程遇到正式文本 / 本轮结束 / 进入下一轮后清掉手动展开态，
+                    // 让它回到一行摘要；正在执行的当前组不受影响。
+                    LaunchedEffect(entry.key, entry.closed, entry.followedByFormalText, collapseTiming, transcriptView, isLatestTurn, running) {
+                        val shouldClear = DshChatModel.TranscriptViewMode.shouldClearManualExpansionOnClose(
+                            foldedReplies,
+                            collapseTiming,
+                            entry.closed,
+                            isLatestTurn,
+                            running,
+                            followedByFormalText = entry.followedByFormalText,
+                        )
+                        if (shouldClear) {
                             expandedGroups.remove(entry.key)
                         }
                     }
@@ -1085,7 +1093,8 @@ private fun RemoteMessageListContent(
                         view = transcriptView,
                         // 本轮运行中：耗时紧跟步数放在顶部状态栏右侧。
                         elapsedText = if (running && isLatestTurn) elapsedText else null,
-                        // 不展示档始终折为一行；展示部分保留最新 3 行；全部展示默认铺开。
+                        // 不展示档始终折为一行；展示部分遇到正式文本后把旧流程收成一行，
+                        // 正在执行的组仍保留最新 3 行；全部展示默认铺开。
                         collapseToSummary = DshChatModel.TranscriptViewMode.collapsesToSummary(
                             view = transcriptView,
                             foldedReplies = foldedReplies,
@@ -1094,6 +1103,7 @@ private fun RemoteMessageListContent(
                             isLatestTurn = isLatestTurn,
                             running = running,
                             expanded = curExpanded,
+                            followedByFormalText = entry.followedByFormalText,
                         ),
                     )
                     Spacer(Modifier.height(4.dp))

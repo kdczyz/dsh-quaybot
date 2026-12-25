@@ -31,7 +31,11 @@ internal fun HostScreenRemoteSurface(
     val streamState = vm.hostScreenStreamState
     val screenW = streamState.width.coerceAtLeast(2)
     val screenH = streamState.height.coerceAtLeast(2)
-    val hostKey = vm.activeLive?.entryId ?: "host"
+    val hostKey = vm.activeLive?.entryId
+        ?: vm.activeCodexEntry?.id
+        ?: vm.activeAntigravityEntry?.id
+        ?: vm.activeHermesEntry?.id
+        ?: "host"
     val inputMode = remember(hostKey) {
         VirtualScreenInputModeStore.load(context, "host:$hostKey")
     }

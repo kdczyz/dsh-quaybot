@@ -37,6 +37,10 @@ object DshChatModel {
      * 折叠窗口取尾部（最新那几步），实时跑起来时窗口跟着往下滚。
      * 思考行自身固定单行、向左匀速滚动显示全部内容，结束后不折叠，点开查看全文（见 [DshThinkingRow]）。
      *
+     * 收起时机以「正式文本」为界：旧的过程组一旦闭合，后面出现 Assistant 正式文本时，
+     * 无论整轮是否仍在运行，都立即收成一行摘要，只点开才看轨迹；
+     * 最新一段仍在执行的工具调用继续按档位展示实时窗口。
+     *
      * 历史值兼容：旧 `compact` / `detailed` / `verbose` 等归一到展示部分，
      * 旧 `hidden` 归一到不展示（同样保留点开查看全部），未知值按默认档展示部分。
      */
@@ -94,7 +98,7 @@ object DshChatModel {
          *
          * 档位决定默认可视步数，运行中也不能绕过设置全量铺开：
          * - [HIDDEN] 不展示：始终折叠为一行，点击后才展开看实时/全部轨迹；
-         * - [PARTIAL] 展示部分：始终保留最新 3 行窗口，点击后才展开全部；
+         * - [PARTIAL] 展示部分：默认不整组展开，实时只铺最新 3 行窗口，旧组由收起判定折成一行；
          * - [ALL] 全部展示：默认展开（运行态最多 12 行防卡顿，完成后全量）。
          */
         fun processGroupDefaultExpanded(
@@ -114,18 +118,22 @@ object DshChatModel {
             groupClosed: Boolean,
             isLatestTurn: Boolean,
             running: Boolean,
+            followedByFormalText: Boolean = false,
         ): Boolean {
             // 档位是主开关：不展示/展示部分都需要在每轮收尾清掉旧的手动展开，
             // 否则点开过的一组会一直覆盖档位设置。
             if (!groupClosed) return false
+            // 出现正式文本就是旧流程的收尾点：即使整轮还在运行，也清掉旧的手动展开。
+            if (followedByFormalText) return true
             val turnStillRunning = running && isLatestTurn
             return if (collapseTiming == "next-input") !isLatestTurn else !turnStillRunning
         }
 
         /**
-         * 这一组是否按「不展示」档折成一行摘要：
+         * 这一组现在是否收成一行摘要：
          * - [HIDDEN]：本轮运行中或结束后，只要用户未手动展开，都只留一行；
-         * - [PARTIAL]：保留最新 3 行窗口（不算整组折成摘要）；
+         * - [PARTIAL]：当前仍在执行的组保留最新 3 行窗口；一旦它闭合，或后面已经出现
+         *   正式 Assistant 文本，就收成一行摘要；
          * - [ALL]：永不折叠。
          */
         fun collapsesToSummary(
@@ -136,12 +144,31 @@ object DshChatModel {
             isLatestTurn: Boolean,
             running: Boolean,
             expanded: Boolean,
-        ): Boolean = normalize(view) == HIDDEN && !expanded
+            followedByFormalText: Boolean = false,
+        ): Boolean {
+            if (expanded) return false
+            return when (normalize(view)) {
+                HIDDEN -> true
+                ALL -> false
+                else -> {
+                    if (!groupClosed) {
+                        false
+                    } else if (followedByFormalText) {
+                        // 每次正式文本出现时，它之前已完成的工具调用都立即折成一行。
+                        // 这是显式行为，优先于「下次有新消息时」的延迟收起。
+                        true
+                    } else {
+                        val turnStillRunning = running && isLatestTurn
+                        if (collapseTiming == "next-input") !isLatestTurn else !turnStillRunning
+                    }
+                }
+            }
+        }
 
         /** 设置页脚注：把三档的实际渲染规则写清楚。 */
         fun hint(view: String): String = when (normalize(view)) {
             HIDDEN -> "轨迹全部折叠为一行摘要；点标题展开查看全部轨迹。"
-            PARTIAL -> "折叠时展示最新 3 行轨迹；思考单行向左滚动显示全部内容；点标题展开查看全部轨迹。"
+            PARTIAL -> "最新流程展示最近 3 行；出现正式文本后，之前已完成的轨迹收成一行摘要；点标题展开查看全部。"
             else -> "全部轨迹内容不折叠，运行中与结束后都完整铺开。"
         }
     }
@@ -175,6 +202,8 @@ object DshChatModel {
             val title: String,
             val detail: String,
             val leadActivity: ActivityKind,
+            /** 同一轮里，这个组之后已经出现过非空的 Assistant 正式文本。 */
+            val followedByFormalText: Boolean = false,
         ) : FlowEntry()
         data class RetryRow(val item: ChatItem) : FlowEntry() {
             override val key: String get() = "r:${item.key}"
@@ -437,12 +466,19 @@ object DshChatModel {
                     processItem(items[i])
                 }
                 flush(closed = true)
+                // 历史前缀在流式期间会被复用；标记要随缓存一起冻结，
+                // 否则每帧返回时复制过程组，既丢对象复用也会多分配一批 FlowEntry。
+                val flaggedPrefix = withFormalTextFlags(out)
+                out.clear()
+                out.addAll(flaggedPrefix)
                 prefixFlowCache = PrefixFlowCache(
                     splitIdx = splitIdx,
                     transcriptView = transcriptView,
                     firstItem = first,
                     lastPrefixItem = lastPrefix,
-                    entries = out.toList(),
+                    // 缓存前先固化「后续已有正式文本」标记：最终对整段结果再次扫描时，
+                    // 已标记的过程组会原样复用，避免每帧 copy 造成历史条目引用全部失效。
+                    entries = withFormalTextFlags(out.toList()),
                 )
                 startIdx = splitIdx
             }
@@ -458,7 +494,7 @@ object DshChatModel {
         // 一行摘要，这样「收起会话流程」才是「收起来」而不是「整段消失」。
         // 中间回复隐去后，同一轮被它们隔开的过程组会首尾相接，这里再把它们并成**一条**记录，
         // 否则整轮几十次工具调用仍会摊成一屏「修改了文件 · N 次工具调用」。
-        if (foldedReplies == "final") {
+        val result = if (foldedReplies == "final") {
             val latestTurn = latestFlowTurn(out)
             val lastAssistantIdxByTurn = HashMap<Int, Int>()
             out.forEachIndexed { idx, entry ->
@@ -481,8 +517,42 @@ object DshChatModel {
                     else -> true
                 }
             }
-            return mergeTurnProcessGroups(kept, transcriptView)
+            mergeTurnProcessGroups(kept, transcriptView)
+        } else {
+            out
         }
+        return withFormalTextFlags(result)
+    }
+
+    /**
+     * 给「后面已经出现正式文本」的过程组打标。
+     *
+     * 只认同轮、非空文本、且过程组已经闭合；从后往前扫，因此每个过程组都能在 O(1) 内
+     * 知道自己之后是否已经进入下一段正式输出。这个标记不靠时间、也不靠整轮是否结束，
+     * 所以正式文本一开始流式输出，前面的旧流程就能立刻收成一行摘要。
+     */
+    private fun withFormalTextFlags(entries: List<FlowEntry>): List<FlowEntry> {
+        val turnsWithFormalText = HashSet<Int>()
+        val out = ArrayList<FlowEntry>(entries.size)
+        for (i in entries.indices.reversed()) {
+            val entry = entries[i]
+            when (entry) {
+                is FlowEntry.AssistantRow -> {
+                    if (entry.item.text.isNotBlank()) turnsWithFormalText += entry.item.turn
+                    out += entry
+                }
+                is FlowEntry.ProcessGroup -> {
+                    val followed = entry.closed && entry.turn in turnsWithFormalText
+                    out += if (followed && !entry.followedByFormalText) {
+                        entry.copy(followedByFormalText = true)
+                    } else {
+                        entry
+                    }
+                }
+                else -> out += entry
+            }
+        }
+        out.reverse()
         return out
     }
 

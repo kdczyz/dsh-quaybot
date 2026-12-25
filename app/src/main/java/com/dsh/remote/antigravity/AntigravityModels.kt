@@ -265,6 +265,7 @@ data class AntigravityUiState(
     val remoteHome: String = "",
     val messages: List<AntigravityMessage> = emptyList(),
     val running: Boolean = false,
+    val runningStartedAtMs: Long? = null,
     val runningSessionIds: Set<String> = emptySet(),
     val queuedItems: List<LiveSession.QueuedMessageItem> = emptyList(),
     val todos: List<DshCards.Todo> = emptyList(),

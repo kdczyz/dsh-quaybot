@@ -1943,7 +1943,7 @@ private fun LiquidAccountDock(
                                     .padding(horizontal = 2.dp, vertical = 14.dp),
                             ) {
                                 Text(
-                                    text = "暂无已添加设备",
+                                    text = if (accountSignedIn) "暂无已启动的 remote 节点" else "暂无已添加设备",
                                     color = DeviceTextMuted,
                                     fontSize = 12.5.sp,
                                 )

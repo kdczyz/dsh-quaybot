@@ -1,5 +1,6 @@
 package com.dsh.remote.ui.screens.codex
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +53,7 @@ import com.dsh.remote.gateway.RemoteLatencyMetrics
 import com.dsh.remote.gateway.isGatewayRemoteTransport
 import com.dsh.remote.gateway.normalizeWorkspaceCwd
 import com.dsh.remote.ssh.RemoteAttachmentHelper
+import com.dsh.remote.ui.GatewayViewModel
 import com.dsh.remote.ui.screens.ChatReplicaScreen
 import com.dsh.remote.ui.screens.LocalSidebarMoving
 import com.dsh.remote.ui.screens.chat.AgentApprovalAction
@@ -71,6 +73,9 @@ import com.dsh.remote.ui.screens.chat.DshChatModel
 import com.dsh.remote.ui.screens.chat.DshNoticeRow
 import com.dsh.remote.ui.screens.chat.DshProcessGroupRow
 import com.dsh.remote.ui.screens.chat.DshTheme
+import com.dsh.remote.ui.screens.chat.DeviceSystemStats
+import com.dsh.remote.ui.screens.chat.HostScreenControlSheet
+import com.dsh.remote.ui.screens.chat.HostScreenSidebarCardForVm
 import com.dsh.remote.ui.screens.chat.LinkBlue
 import com.dsh.remote.ui.screens.chat.ModelSelectorSheet
 import com.dsh.remote.ui.screens.chat.RemoteArtifactDisplay
@@ -104,6 +109,7 @@ import kotlinx.serialization.json.put
  */
 @Composable
 fun CodexChatScreen(
+    vm: GatewayViewModel,
     entry: GatewayEntry,
     controller: CodexChatController,
     hosts: List<GatewayEntry>,
@@ -122,6 +128,7 @@ fun CodexChatScreen(
     val showPermissionPicker = remember(entry.id) { mutableStateOf(false) }
     val rightSidebarTab = remember(entry.id) { mutableStateOf("trajectory") }
     val rightSubpage = remember(entry.id) { mutableStateOf(RemoteRightSubpage.NONE) }
+    var showHostScreenSheet by remember(entry.id) { mutableStateOf(false) }
     val context = LocalContext.current
     val favouriteModels = rememberPersistedFavouriteModels("favourite_models_codex")
     val rightSidebarNonce = remember(entry.id) { mutableStateOf(0) }
@@ -158,9 +165,10 @@ fun CodexChatScreen(
         dataSource.streaming.value = state.running
     }
 
-    val accounts = remember(hosts, entry.id, state.connected, state.status, state.transportMode) {
+    val accounts = remember(hosts, entry.id, state.connected, state.status, state.transportMode, vm.remoteGatewayOnline, vm.quayAccountSession) {
         hosts.map { host ->
-            val current = host.id == entry.id
+            val current = host.id == entry.id || (host.accountHostId.isNotBlank() && host.accountHostId.equals(entry.accountHostId, ignoreCase = true))
+            val remoteOnline = vm.isRemoteGatewayOnline(host)
             ReplicaAccount(
                 name = host.name.ifBlank { host.sshHost.ifBlank { host.url.ifBlank { host.kind.name } } },
                 subtitle = codexHostSubtitle(host),
@@ -169,15 +177,16 @@ fun CodexChatScreen(
                     current && state.connected -> state.transportMode.label
                     current && state.connecting -> "连接中"
                     current && state.error != null -> "连接失败"
-                    host.kind == ConnectionKind.CODEX -> "Codex 桌面"
-                    host.kind == ConnectionKind.ANTIGRAVITY -> "Antigravity 桌面"
-                    else -> "DSH"
+                    remoteOnline -> "在线"
+                    else -> "离线"
                 },
-                online = current && state.connected,
+                online = (current && state.connected) || remoteOnline,
             )
         }
     }
-    val selectedAccount = hosts.indexOfFirst { it.id == entry.id }.coerceAtLeast(0)
+    val selectedAccount = hosts.indexOfFirst {
+        it.id == entry.id || (it.accountHostId.isNotBlank() && it.accountHostId.equals(entry.accountHostId, ignoreCase = true))
+    }.coerceAtLeast(0)
 
     val folders = remember(
         state.threads,
@@ -415,6 +424,7 @@ fun CodexChatScreen(
             }
             override fun onAccountToggle() {
                 accountPanelExpanded.value = !accountPanelExpanded.value
+                if (accountPanelExpanded.value) vm.refreshRemoteGatewayStatus()
             }
             override fun onAccountCollapse() {
                 accountPanelExpanded.value = false
@@ -443,10 +453,31 @@ fun CodexChatScreen(
                     controller.connect(entryRef.value, preserveSession = true)
                 }
             }
-            override fun onTopBarShowScreen() {}
+            override fun onTopBarShowScreen() {
+                if (vm.supportsHostScreenForActive()) {
+                    showHostScreenSheet = true
+                    vm.prepareHostScreenForViewing()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "远程屏幕需使用 QuayRemote 网关连接（acdRemote）",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
             override fun onTopBarOpenFiles() {
                 controller.browseRemoteFiles(controller.state.activeCwd)
                 rightSubpage.value = RemoteRightSubpage.FILES
+                rightSidebarNonce.value++
+            }
+            override fun supportsTopBarRemoteTools(): Boolean = true
+            override fun onTopBarOpenTerminal() {
+                controller.openTerminal(controller.state.activeCwd)
+                rightSubpage.value = RemoteRightSubpage.TERMINAL
+                rightSidebarNonce.value++
+            }
+            override fun onTopBarOpenArtifacts() {
+                rightSubpage.value = RemoteRightSubpage.ARTIFACTS
                 rightSidebarNonce.value++
             }
             override fun onRightSidebarTabSelect(tab: String) {
@@ -460,6 +491,9 @@ fun CodexChatScreen(
     val currentSessionCwd = state.threads.firstOrNull { it.id == state.activeThreadId }?.cwd
         ?.takeIf { it.isNotBlank() }
         ?: state.activeCwd.orEmpty()
+    val gatewayStatsFetch: suspend () -> Result<DeviceSystemStats> = remember(vm) {
+        { vm.fetchGatewaySystemStats() }
+    }
     val heroCwd = currentSessionCwd.ifBlank { entry.codexCwd.trim() }
     val heroWorkspaceLabel = resolveWorkspaceDisplayLabel(heroCwd, heroWorkspaces)
 
@@ -472,6 +506,8 @@ fun CodexChatScreen(
         accounts = accounts,
         selectedAccount = selectedAccount,
         accountPanelExpanded = accountPanelExpanded.value,
+        accountDisplayName = vm.quayAccountSession.email,
+        accountSignedIn = vm.quayAccountSession.isLoggedIn,
         currentSessionId = state.activeThreadId.orEmpty(),
         folders = folders,
         currentModelName = effectiveModelOption?.modelName
@@ -544,6 +580,13 @@ fun CodexChatScreen(
                 usageStats = state.usageStats,
                 hostHome = state.remoteHome,
                 sessionCwd = currentSessionCwd,
+                hostLabel = entry.name,
+                hostRemoteUrl = entry.accountHostId.ifBlank { entry.url }.ifBlank { entry.sshHost },
+                speedText = state.usageStats?.speedText,
+                cacheHitText = state.usageStats?.cacheHitText,
+                totalText = state.usageStats?.totalText,
+                activeContextWindow = state.usageStats?.contextWindowTokens?.takeIf { it > 0L },
+                onFetchGatewaySystemStats = gatewayStatsFetch,
                 remoteFiles = state.remoteFiles,
                 remoteFilesLoading = state.remoteFilesLoading,
                 remoteFilesError = state.remoteFilesError,
@@ -556,6 +599,19 @@ fun CodexChatScreen(
                 onWriteTerminal = { t -> controller.writeTerminal(t) },
                 onCloseTerminal = { controller.closeTerminal() },
                 artifacts = artifacts,
+                hostScreenSection = {
+                    HostScreenSidebarCardForVm(
+                        vm = vm,
+                        hostKey = entry.id,
+                        hostHome = state.remoteHome,
+                        isUsageTabActive = rightSidebarTab.value == "usage",
+                        onOpenHomeFiles = {
+                            controller.browseRemoteFiles(currentSessionCwd)
+                            rightSubpage.value = RemoteRightSubpage.FILES
+                            rightSidebarNonce.value++
+                        },
+                    )
+                },
             )
         },
         messageContent = { listState, bottomPadding ->
@@ -840,6 +896,15 @@ fun CodexChatScreen(
                     Text("关闭", color = LinkBlue)
                 }
             },
+        )
+    }
+
+    if (showHostScreenSheet) {
+        HostScreenControlSheet(
+            vm = vm,
+            hostKey = entry.id,
+            hostHome = state.remoteHome,
+            onDismiss = { showHostScreenSheet = false },
         )
     }
 }
@@ -1208,7 +1273,11 @@ internal fun buildCodexFolders(
 }
 
 private fun codexHostSubtitle(entry: GatewayEntry): String = when (entry.kind) {
-    ConnectionKind.HERMES -> "${entry.hermesGatewayUrl.ifBlank { entry.sshHost }} · Hermes"
+    ConnectionKind.HERMES -> when {
+        entry.hermesMode.equals("relay", ignoreCase = true) || entry.isGatewayRemoteTransport() ->
+            "${entry.accountHostId.ifBlank { entry.url }} · Hermes 中继"
+        else -> "${entry.hermesGatewayUrl.ifBlank { entry.sshHost }} · Hermes"
+    }
     ConnectionKind.CODEX -> if (entry.isGatewayRemoteTransport()) {
         "${entry.accountHostId.ifBlank { entry.url }} · Codex 网关"
     } else {

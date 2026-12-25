@@ -70,15 +70,24 @@ class AntigravityChatController(
     private var healthJob: Job? = null
     private var resumeProbeJob: Job? = null
     private var reactiveStreamJob: Job? = null
+    private var bufferedFlushJob: Job? = null
     private var reactiveRefreshJob: Job? = null
+    private var reconcileJob: Job? = null
     private var displayPumpJob: Job? = null
     private var prewarmJob: Job? = null
     private var quotaRefreshJob: Job? = null
     private var trajectoryBuffer: AntigravityTrajectoryBuffer? = null
     private var lastCacheSaveAtMs = 0L
     @Volatile private var lastQuotaRefreshAtMs = 0L
+    @Volatile private var lastStreamEventAtMs = 0L
+    @Volatile private var bufferedFlushDirty = false
+    @Volatile private var reactiveRefreshPending = false
     private var terminalReadJob: Job? = null
     private var ptyShell: SshSession.PtyShell? = null
+
+    private fun logWarn(message: String, tr: Throwable? = null) {
+        runCatching { android.util.Log.w("AntigravityCtrl", message, tr) }
+    }
 
     // DSH 同款 60fps 匀速吐字泵 + 本地先行意图层
     private val displayPump = RemoteStreamDisplayPump()
@@ -132,8 +141,15 @@ class AntigravityChatController(
         resumeProbeJob = null
         reactiveStreamJob?.cancel()
         reactiveStreamJob = null
+        bufferedFlushJob?.cancel()
+        bufferedFlushJob = null
+        bufferedFlushDirty = false
         reactiveRefreshJob?.cancel()
         reactiveRefreshJob = null
+        reactiveRefreshPending = false
+        reconcileJob?.cancel()
+        reconcileJob = null
+        lastStreamEventAtMs = 0L
         displayPumpJob?.cancel()
         displayPumpJob = null
         prewarmJob?.cancel()
@@ -491,6 +507,14 @@ class AntigravityChatController(
     private fun onConnectRpcDisconnected(reason: String) {
         reactiveStreamJob?.cancel()
         reactiveStreamJob = null
+        bufferedFlushJob?.cancel()
+        bufferedFlushJob = null
+        bufferedFlushDirty = false
+        reactiveRefreshJob?.cancel()
+        reactiveRefreshJob = null
+        reactiveRefreshPending = false
+        reconcileJob?.cancel()
+        reconcileJob = null
         val wasEstablished = state.connected
         if (wasEstablished && connectedAtMs > 0L &&
             System.currentTimeMillis() - connectedAtMs >= RemoteReconnectPolicy.STABLE_SESSION_RESET_MS
@@ -562,8 +586,15 @@ class AntigravityChatController(
         prewarmJob = null
         reactiveStreamJob?.cancel()
         reactiveStreamJob = null
+        bufferedFlushJob?.cancel()
+        bufferedFlushJob = null
+        bufferedFlushDirty = false
         reactiveRefreshJob?.cancel()
         reactiveRefreshJob = null
+        reactiveRefreshPending = false
+        reconcileJob?.cancel()
+        reconcileJob = null
+        lastStreamEventAtMs = 0L
         displayPumpJob?.cancel()
         displayPumpJob = null
         displayPump.reset()
@@ -637,12 +668,16 @@ class AntigravityChatController(
         overwriteExisting: Boolean = true,
     ) {
         val snap = runCatching { cc.getTrajectory(sessionId) }.getOrElse { e ->
-            if (connectClient === cc && state.activeSessionId == sessionId && state.loadingSession) {
-                state = state.copy(
-                    loadingSession = false,
-                    status = "已连接",
-                    error = "读取会话轨迹失败：${e.message ?: e.javaClass.simpleName}",
-                )
+            logWarn("getTrajectory($sessionId) failed: ${e.message}", e)
+            if (connectClient === cc && state.activeSessionId == sessionId) {
+                val hasLiveData = trajectoryBuffer?.takeIf { it.cascadeId == sessionId }?.stepCount()?.let { it > 0 } == true
+                if (state.loadingSession || !hasLiveData) {
+                    state = state.copy(
+                        loadingSession = false,
+                        status = if (state.running) "Antigravity 正在工作…" else "已连接",
+                        error = "读取会话轨迹失败：${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
             }
             return
         }
@@ -650,7 +685,7 @@ class AntigravityChatController(
         val buf = trajectoryBuffer?.takeIf { it.cascadeId == sessionId }
             ?: AntigravityTrajectoryBuffer(sessionId).also { trajectoryBuffer = it }
         if (buf.seed(snap, overwriteExisting = overwriteExisting)) {
-            applyTrajectorySnapshot(snap, fromStream = false)
+            applyTrajectorySnapshot(buf.toSnapshot(), fromStream = false)
         }
     }
 
@@ -660,18 +695,30 @@ class AntigravityChatController(
         buffer: AntigravityTrajectoryBuffer,
     ) {
         val currentCount = buffer.stepCount()
-        if (currentCount == 0) {
-            refreshConnectTrajectory(cc, sessionId)
+        if (currentCount == 0 || buffer.hasGaps()) {
+            refreshConnectTrajectory(cc, sessionId, overwriteExisting = true)
             return
         }
-        val offset = (currentCount - 2).coerceAtLeast(0)
+        val earliestRunning = buffer.firstRunningStepIndex()
+        val tailBase = (currentCount - 2).coerceAtLeast(0)
+        val offset = if (earliestRunning >= 0) minOf(tailBase, earliestRunning) else tailBase
         val tail = runCatching { cc.getTrajectorySteps(sessionId, offset) }.getOrNull()
-        if (tail == null) {
-            refreshConnectTrajectory(cc, sessionId)
+        if (tail == null || tail.isEmpty()) {
+            refreshConnectTrajectory(cc, sessionId, overwriteExisting = true)
             return
         }
         if (connectClient !== cc || state.activeSessionId != sessionId) return
-        if (buffer.applyIncrementalSteps(offset, tail)) {
+        val changed = buffer.applyIncrementalSteps(offset, tail)
+        // 若增量返回中已无运行中步骤且总长度可能缩短/已结束，补一次全量轨迹同步最新 status/fullyIdle
+        val tailStillRunning = tail.any { step ->
+            val st = step.agsStr("status")?.uppercase().orEmpty()
+            st.contains("RUNNING") || st.contains("PENDING") || st.contains("GENERATING")
+        }
+        if (state.running && !tailStillRunning) {
+            refreshConnectTrajectory(cc, sessionId, overwriteExisting = true)
+            return
+        }
+        if (changed) {
             applyTrajectorySnapshot(buffer.toSnapshot(), fromStream = true)
         }
     }
@@ -708,11 +755,27 @@ class AntigravityChatController(
         fromStream: Boolean,
     ) {
         val sessionId = snap.cascadeId
-        val mapped = parseCascadeTrajectorySteps(snap)
+        val mappedRaw = parseCascadeTrajectorySteps(snap)
         val wasRunning = state.running
-        val isRunning = isRunStateActive(snap.status) || mapped.messages.any { it.running }
+        val statusUpper = snap.status.uppercase()
+        val statusExplicitlyIdle = statusUpper.contains("IDLE") ||
+            statusUpper.contains("COMPLETED") ||
+            statusUpper.contains("DONE") ||
+            statusUpper.contains("FAILED") ||
+            statusUpper.contains("CANCEL")
+        val isRunning = when {
+            isRunStateActive(snap.status) -> true
+            statusExplicitlyIdle -> false
+            else -> mappedRaw.messages.any { it.running }
+        }
+        val mapped = if (!isRunning && mappedRaw.messages.any { it.running }) {
+            mappedRaw.copy(messages = mappedRaw.messages.map { if (it.running) it.copy(running = false) else it })
+        } else {
+            mappedRaw
+        }
         if (isRunning) runningSinceBySession.putIfAbsent(sessionId, System.currentTimeMillis())
         else runningSinceBySession.remove(sessionId)
+        val startedAtMs = if (isRunning) runningSinceBySession[sessionId] else null
 
         val dismissedApprovals = dismissedApprovalOverlay.snapshot().keys
         val visibleApprovals = mapped.approvals.filterNot { it.stableId in dismissedApprovals }
@@ -770,6 +833,7 @@ class AntigravityChatController(
             queuedItems = visibleQueue,
             todos = mapped.todos,
             running = isRunning,
+            runningStartedAtMs = startedAtMs,
             runningSessionIds = nextRunningIds,
             status = if (isRunning) "Antigravity 正在工作…" else "已连接",
             error = null,
@@ -857,12 +921,71 @@ class AntigravityChatController(
         sessionId: String,
         buffer: AntigravityTrajectoryBuffer,
     ) {
+        bufferedFlushDirty = true
+        scope.launch {
+            if (bufferedFlushJob?.isActive == true) return@launch
+            bufferedFlushJob = scope.launch {
+                while (bufferedFlushDirty && connectClient === cc && state.activeSessionId == sessionId && !closedByUser) {
+                    bufferedFlushDirty = false
+                    delay(40L)
+                    if (connectClient === cc && state.activeSessionId == sessionId) {
+                        applyTrajectorySnapshot(buffer.toSnapshot(), fromStream = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scheduleReactiveNetworkRefresh(
+        cc: AntigravityConnectClient,
+        sessionId: String,
+        buffer: AntigravityTrajectoryBuffer,
+        delayMs: Long = 100L,
+        fullRefresh: Boolean = false,
+    ) {
+        reactiveRefreshPending = true
         scope.launch {
             if (reactiveRefreshJob?.isActive == true) return@launch
             reactiveRefreshJob = scope.launch {
-                delay(40L)
-                if (connectClient === cc && state.activeSessionId == sessionId) {
-                    applyTrajectorySnapshot(buffer.toSnapshot(), fromStream = true)
+                var nextFull = fullRefresh
+                while (reactiveRefreshPending && connectClient === cc && state.activeSessionId == sessionId && !closedByUser) {
+                    reactiveRefreshPending = false
+                    if (delayMs > 0L) delay(delayMs)
+                    if (connectClient !== cc || state.activeSessionId != sessionId) break
+                    if (nextFull) {
+                        refreshConnectTrajectory(cc, sessionId, overwriteExisting = true)
+                        nextFull = false
+                    } else {
+                        refreshIncrementalSteps(cc, sessionId, buffer)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 活跃轮次对账看门狗：流正常推送时不发额外请求；
+     * 若处于运行中且连续 >= 4s 未收到任何流帧（静默假死 / 未识别帧结构 / 长命令无增量），
+     * 自动向 language_server 对账一次全量 PROD_UI 轨迹，防止手机端停在旧步骤。
+     */
+    private fun startStallReconcileLoop(
+        cc: AntigravityConnectClient,
+        sessionId: String,
+        buffer: AntigravityTrajectoryBuffer,
+    ) {
+        reconcileJob?.cancel()
+        reconcileJob = scope.launch {
+            while (!closedByUser && connectClient === cc && state.connected && state.activeSessionId == sessionId) {
+                delay(2_000L)
+                if (closedByUser || connectClient !== cc || !state.connected || state.activeSessionId != sessionId) break
+                if (!isForeground) continue
+                val now = System.currentTimeMillis()
+                val silentMs = now - lastStreamEventAtMs
+                val shouldReconcile = (state.running && silentMs >= 4_000L) ||
+                    (buffer.hasGaps() && silentMs >= 1_500L)
+                if (shouldReconcile) {
+                    lastStreamEventAtMs = now
+                    refreshConnectTrajectory(cc, sessionId, overwriteExisting = true)
                 }
             }
         }
@@ -874,6 +997,8 @@ class AntigravityChatController(
         buffer: AntigravityTrajectoryBuffer,
     ) {
         reactiveStreamJob?.cancel()
+        lastStreamEventAtMs = System.currentTimeMillis()
+        startStallReconcileLoop(cc, sessionId, buffer)
         reactiveStreamJob = scope.launch(Dispatchers.IO) {
             var retry = 0
             var useLegacyReactive = false
@@ -883,40 +1008,36 @@ class AntigravityChatController(
                         cc.streamAgentStateUpdates(
                             cascadeId = sessionId,
                             onUpdate = { frame ->
-                                if (buffer.applyAgentStateUpdate(frame)) {
+                                val applied = buffer.applyAgentStateUpdate(frame)
+                                if (applied) {
+                                    lastStreamEventAtMs = System.currentTimeMillis()
                                     scheduleBufferedUiFlush(cc, sessionId, buffer)
+                                } else {
+                                    // 收到未知结构的流帧：触发一次全量轨迹对账，避免静默漏更新
+                                    scheduleReactiveNetworkRefresh(cc, sessionId, buffer, delayMs = 150L, fullRefresh = true)
                                 }
                             },
                             onReactiveTick = { _ ->
-                                scope.launch {
-                                    if (reactiveRefreshJob?.isActive == true) return@launch
-                                    reactiveRefreshJob = scope.launch {
-                                        delay(100L)
-                                        if (connectClient === cc && state.activeSessionId == sessionId) {
-                                            refreshIncrementalSteps(cc, sessionId, buffer)
-                                        }
-                                    }
-                                }
+                                lastStreamEventAtMs = System.currentTimeMillis()
+                                scheduleReactiveNetworkRefresh(cc, sessionId, buffer, delayMs = 100L, fullRefresh = false)
                             },
                         )
                     } else {
                         cc.streamCascadeReactiveUpdates(sessionId) { _ ->
-                            scope.launch {
-                                if (reactiveRefreshJob?.isActive == true) return@launch
-                                reactiveRefreshJob = scope.launch {
-                                    delay(120L)
-                                    if (connectClient === cc && state.activeSessionId == sessionId) {
-                                        refreshIncrementalSteps(cc, sessionId, buffer)
-                                    }
-                                }
-                            }
+                            lastStreamEventAtMs = System.currentTimeMillis()
+                            scheduleReactiveNetworkRefresh(cc, sessionId, buffer, delayMs = 120L, fullRefresh = false)
                         }
                     }
                     retry = 0
+                    // 流正常结束（EOF / kind=end）时立刻补拉一次最新轨迹，防止重订阅窗口内丢步骤或漏结束态
+                    if (!closedByUser && connectClient === cc && state.activeSessionId == sessionId) {
+                        scheduleReactiveNetworkRefresh(cc, sessionId, buffer, delayMs = 0L, fullRefresh = true)
+                    }
                     delay(400L)
                 } catch (e: Throwable) {
                     if (closedByUser || connectClient !== cc || state.activeSessionId != sessionId) break
                     val msg = e.message.orEmpty()
+                    logWarn("reactive stream error (legacy=$useLegacyReactive, sid=$sessionId): $msg", e)
                     if (!useLegacyReactive && (msg.contains("HTTP 404") || msg.contains("unimplemented", ignoreCase = true))) {
                         useLegacyReactive = true
                         retry = 0
@@ -927,12 +1048,8 @@ class AntigravityChatController(
                         scope.launch { onConnectRpcDisconnected("实时流通道已断开") }
                         break
                     }
-                    // 断流重试期间立刻做一次轻量增量同步，防止用户看到长时卡死
-                    scope.launch {
-                        if (connectClient === cc && state.activeSessionId == sessionId) {
-                            refreshIncrementalSteps(cc, sessionId, buffer)
-                        }
-                    }
+                    // 断流重试期间立刻做一次全量轨迹同步，修复旧步骤与运行状态
+                    scheduleReactiveNetworkRefresh(cc, sessionId, buffer, delayMs = 0L, fullRefresh = true)
                     retry++
                     delay((retry.coerceAtMost(4) * 600L))
                 }
@@ -1271,9 +1388,11 @@ class AntigravityChatController(
                 pendingFirstTokenBaselineLen = lastA?.text?.length ?: 0
                 val optimisticId = "agy-pending-${++localSeq}"
                 val bubbleAtts = RemoteAttachmentHelper.toMessageAttachments(attachments)
-                runningSinceBySession[sid] = System.currentTimeMillis()
+                val sentAt = System.currentTimeMillis()
+                runningSinceBySession[sid] = sentAt
                 state = state.copy(
                     running = true,
+                    runningStartedAtMs = sentAt,
                     runningSessionIds = state.runningSessionIds + sid,
                     status = "Antigravity 正在工作…",
                     error = null,
@@ -1759,7 +1878,11 @@ class AntigravityChatController(
         prewarmJob?.cancel()
         displayPumpJob?.cancel()
         displayPump.reset()
+        bufferedFlushJob?.cancel()
+        bufferedFlushDirty = false
         reactiveRefreshJob?.cancel()
+        reactiveRefreshPending = false
+        reconcileJob?.cancel()
         reactiveStreamJob?.cancel()
         healthJob?.cancel()
         resumeProbeJob?.cancel()
@@ -2060,7 +2183,8 @@ internal fun parseCascadeTrajectorySteps(snap: AntigravityConnectClient.Trajecto
     val queuedItems = mutableListOf<LiveSession.QueuedMessageItem>()
     val todos = mutableListOf<DshCards.Todo>()
 
-    snap.steps.forEachIndexed { idx, step ->
+    snap.steps.forEachIndexed { pos, step ->
+        val idx = snap.stepIndices.getOrNull(pos) ?: pos
         val statusRaw = step.agsStr("status").orEmpty().uppercase()
         val isRunning = statusRaw.contains("RUNNING") || statusRaw.contains("PENDING") || statusRaw.contains("GENERATING")
         val isWaiting = statusRaw.contains("WAITING")
@@ -2088,7 +2212,9 @@ internal fun parseCascadeTrajectorySteps(snap: AntigravityConnectClient.Trajecto
 
         // 2. 模型思考 + 助手回复
         step.agsObj("plannerResponse")?.let { pr ->
-            val thought = pr.agsStr("thinking")?.takeIf { it.isNotBlank() } ?: pr.agsStr("rawThinking").orEmpty()
+            val thought = pr.agsStr("thinking")?.takeIf { it.isNotBlank() }
+                ?: pr.agsStr("rawThinking")?.takeIf { it.isNotBlank() }
+                ?: pr.agsStr("thought").orEmpty()
             if (thought.isNotBlank()) {
                 messages += AntigravityMessage(
                     id = "agy-step-t-$idx",
@@ -2098,7 +2224,9 @@ internal fun parseCascadeTrajectorySteps(snap: AntigravityConnectClient.Trajecto
                     stepIndex = idx,
                 )
             }
-            val reply = pr.agsStr("modifiedResponse")?.takeIf { it.isNotBlank() } ?: pr.agsStr("response").orEmpty()
+            val reply = pr.agsStr("modifiedResponse")?.takeIf { it.isNotBlank() }
+                ?: pr.agsStr("response")?.takeIf { it.isNotBlank() }
+                ?: pr.agsStr("text").orEmpty()
             if (reply.isNotBlank()) {
                 messages += AntigravityMessage(
                     id = "agy-step-a-$idx",
@@ -2126,7 +2254,7 @@ internal fun parseCascadeTrajectorySteps(snap: AntigravityConnectClient.Trajecto
             return@forEachIndexed
         }
 
-        // 4. 运行命令（含等待确认审批）
+        // 4. 运行命令 / 终端状态与输入（含等待确认审批）
         step.agsObj("runCommand")?.let { rc ->
             val cmd = rc.agsStr("commandLine")?.takeIf { it.isNotBlank() }
                 ?: rc.agsStr("proposedCommandLine")?.takeIf { it.isNotBlank() }
@@ -2164,7 +2292,44 @@ internal fun parseCascadeTrajectorySteps(snap: AntigravityConnectClient.Trajecto
             return@forEachIndexed
         }
 
-        // 5. 文件修改 / 代码操作
+        step.agsObj("commandStatus")?.let { cs ->
+            val cmdId = cs.agsStr("commandId").orEmpty()
+            val statusStr = cs.agsStr("status").orEmpty()
+            val out = cs.agsStr("output")?.takeIf { it.isNotBlank() }
+                ?: cs.agsObj("combinedOutput")?.agsStr("full").orEmpty()
+            val detail = listOf(cmdId, statusStr).filter { it.isNotBlank() }.joinToString(" · ")
+            messages += AntigravityMessage(
+                id = "agy-step-cmdst-$idx",
+                role = AntigravityRole.TOOL,
+                text = out,
+                title = "查看命令输出",
+                detail = detail,
+                toolName = "exec_command",
+                running = isRunning,
+                failed = isFailed,
+                stepIndex = idx,
+            )
+            return@forEachIndexed
+        }
+
+        step.agsObj("sendCommandInput")?.let { sci ->
+            val input = sci.agsStr("input")?.takeIf { it.isNotBlank() }
+                ?: sci.agsStr("commandId").orEmpty()
+            messages += AntigravityMessage(
+                id = "agy-step-stdin-$idx",
+                role = AntigravityRole.TOOL,
+                text = input,
+                title = "终端输入",
+                detail = input,
+                toolName = "write_stdin",
+                running = isRunning,
+                failed = isFailed,
+                stepIndex = idx,
+            )
+            return@forEachIndexed
+        }
+
+        // 5. 文件修改 / 写入 / 代码操作
         step.agsObj("codeAction")?.let { ca ->
             val desc = ca.agsStr("description").orEmpty().ifBlank { ca.agsStr("codeInstruction").orEmpty() }
             messages += AntigravityMessage(
@@ -2198,9 +2363,85 @@ internal fun parseCascadeTrajectorySteps(snap: AntigravityConnectClient.Trajecto
             return@forEachIndexed
         }
 
-        // 6. 读取文件 / 检索 / MCP / 报错 / 通用待确认步骤
-        step.agsObj("viewFile")?.let { vf ->
-            val path = vf.agsStr("absolutePathUri").orEmpty().removePrefix("file://")
+        (step.agsObj("replaceFileContent")
+            ?: step.agsObj("multiReplaceFileContent")
+            ?: step.agsObj("editFile")
+            ?: step.agsObj("applyPatch"))?.let { ed ->
+            val path = (ed.agsStr("targetFile") ?: ed.agsStr("filePath") ?: ed.agsStr("path") ?: ed.agsStr("absolutePathUri").orEmpty())
+                .removePrefix("file://")
+            val desc = ed.agsStr("instruction")?.takeIf { it.isNotBlank() }
+                ?: ed.agsStr("description")?.takeIf { it.isNotBlank() }
+                ?: path
+            messages += AntigravityMessage(
+                id = "agy-step-edit-$idx",
+                role = AntigravityRole.TOOL,
+                text = desc,
+                title = "编辑文件",
+                detail = path.ifBlank { desc },
+                toolName = "edit",
+                running = isRunning,
+                failed = isFailed,
+                stepIndex = idx,
+            )
+            if (isWaiting) {
+                approvals += AntigravityApproval(
+                    requestId = JsonPrimitive("agy-int-$idx"),
+                    sessionId = snap.cascadeId,
+                    toolCallId = "step-$idx",
+                    title = "编辑文件",
+                    detail = path.ifBlank { desc }.ifBlank { "Antigravity 请求编辑文件" },
+                    options = listOf(
+                        AntigravityPermissionOption("allow_once", "允许一次", "allow_once"),
+                        AntigravityPermissionOption("allow_always", "始终允许", "allow_always"),
+                        AntigravityPermissionOption("reject_once", "拒绝", "reject_once"),
+                    ),
+                    trajectoryId = snap.trajectoryId,
+                    stepIndex = idx,
+                    interactionKind = "file_permission",
+                )
+            }
+            return@forEachIndexed
+        }
+
+        (step.agsObj("writeToFile") ?: step.agsObj("writeFile"))?.let { wf ->
+            val path = (wf.agsStr("targetFile") ?: wf.agsStr("filePath") ?: wf.agsStr("path") ?: wf.agsStr("absolutePathUri").orEmpty())
+                .removePrefix("file://")
+            val desc = wf.agsStr("description")?.takeIf { it.isNotBlank() } ?: path
+            messages += AntigravityMessage(
+                id = "agy-step-write-$idx",
+                role = AntigravityRole.TOOL,
+                text = desc,
+                title = "写入文件",
+                detail = path.ifBlank { desc },
+                toolName = "write",
+                running = isRunning,
+                failed = isFailed,
+                stepIndex = idx,
+            )
+            if (isWaiting) {
+                approvals += AntigravityApproval(
+                    requestId = JsonPrimitive("agy-int-$idx"),
+                    sessionId = snap.cascadeId,
+                    toolCallId = "step-$idx",
+                    title = "写入文件",
+                    detail = path.ifBlank { desc }.ifBlank { "Antigravity 请求写入文件" },
+                    options = listOf(
+                        AntigravityPermissionOption("allow_once", "允许一次", "allow_once"),
+                        AntigravityPermissionOption("allow_always", "始终允许", "allow_always"),
+                        AntigravityPermissionOption("reject_once", "拒绝", "reject_once"),
+                    ),
+                    trajectoryId = snap.trajectoryId,
+                    stepIndex = idx,
+                    interactionKind = "file_permission",
+                )
+            }
+            return@forEachIndexed
+        }
+
+        // 6. 读取文件 / 目录 / 检索 / 网页 / 任务进度 / 子智能体 / MCP / 报错
+        (step.agsObj("viewFile") ?: step.agsObj("readFile") ?: step.agsObj("viewFileOutline") ?: step.agsObj("viewCodeItem"))?.let { vf ->
+            val path = (vf.agsStr("absolutePathUri") ?: vf.agsStr("filePath") ?: vf.agsStr("path") ?: vf.agsStr("file").orEmpty())
+                .removePrefix("file://")
             messages += AntigravityMessage(
                 id = "agy-step-vf-$idx",
                 role = AntigravityRole.TOOL,
@@ -2214,13 +2455,119 @@ internal fun parseCascadeTrajectorySteps(snap: AntigravityConnectClient.Trajecto
             return@forEachIndexed
         }
 
+        (step.agsObj("listDir") ?: step.agsObj("listDirectory") ?: step.agsObj("findByName") ?: step.agsObj("findFiles"))?.let { ld ->
+            val path = (ld.agsStr("directoryPath") ?: ld.agsStr("searchDirectory") ?: ld.agsStr("path") ?: ld.agsStr("pattern").orEmpty())
+                .removePrefix("file://")
+            val isFind = step.agsObj("findByName") != null || step.agsObj("findFiles") != null
+            messages += AntigravityMessage(
+                id = "agy-step-dir-$idx",
+                role = AntigravityRole.TOOL,
+                title = if (isFind) "查找文件" else "查看目录",
+                detail = path,
+                toolName = if (isFind) "glob" else "ls",
+                running = isRunning,
+                failed = isFailed,
+                stepIndex = idx,
+            )
+            return@forEachIndexed
+        }
+
         step.agsObj("grepSearch")?.let { gs ->
+            val detail = gs.agsStr("query")?.takeIf { it.isNotBlank() }
+                ?: gs.agsStr("pattern")?.takeIf { it.isNotBlank() }
+                ?: gs.toString().take(400)
             messages += AntigravityMessage(
                 id = "agy-step-grep-$idx",
                 role = AntigravityRole.TOOL,
                 title = "检索代码",
-                detail = gs.toString().take(400),
+                detail = detail,
                 toolName = "grep",
+                running = isRunning,
+                failed = isFailed,
+                stepIndex = idx,
+            )
+            return@forEachIndexed
+        }
+
+        (step.agsObj("searchWeb") ?: step.agsObj("webSearch"))?.let { sw ->
+            val query = sw.agsStr("query")?.takeIf { it.isNotBlank() } ?: sw.toString().take(240)
+            messages += AntigravityMessage(
+                id = "agy-step-websearch-$idx",
+                role = AntigravityRole.TOOL,
+                title = "搜索网页",
+                detail = query,
+                toolName = "web_search",
+                running = isRunning,
+                failed = isFailed,
+                stepIndex = idx,
+            )
+            return@forEachIndexed
+        }
+
+        (step.agsObj("readUrlContent") ?: step.agsObj("webFetch"))?.let { wf ->
+            val url = wf.agsStr("url")?.takeIf { it.isNotBlank() } ?: wf.toString().take(240)
+            messages += AntigravityMessage(
+                id = "agy-step-webfetch-$idx",
+                role = AntigravityRole.TOOL,
+                title = "访问网页",
+                detail = url,
+                toolName = "web_fetch",
+                running = isRunning,
+                failed = isFailed,
+                stepIndex = idx,
+            )
+            return@forEachIndexed
+        }
+
+        (step.agsObj("taskBoundary") ?: step.agsObj("updateFocus") ?: step.agsObj("updateSteps"))?.let { tb ->
+            val taskName = tb.agsStr("taskName")?.takeIf { it.isNotBlank() }
+                ?: tb.agsStr("focus")?.takeIf { it.isNotBlank() }
+                ?: tb.agsStr("title").orEmpty()
+            val taskStatus = tb.agsStr("taskStatus")?.takeIf { it.isNotBlank() }
+                ?: tb.agsStr("taskSummary").orEmpty()
+            val stepList = tb.agsArr("steps")?.agsObjects().orEmpty()
+            if (stepList.isNotEmpty()) {
+                todos.clear()
+                stepList.forEach { st ->
+                    val content = st.agsStr("title") ?: st.agsStr("content") ?: return@forEach
+                    val rawStatus = st.agsStr("status")?.lowercase().orEmpty()
+                    val normalized = when {
+                        rawStatus.contains("done") || rawStatus.contains("completed") -> "completed"
+                        rawStatus.contains("progress") || rawStatus.contains("running") -> "in_progress"
+                        else -> "pending"
+                    }
+                    todos += DshCards.Todo(content = content, status = normalized)
+                }
+            }
+            val detail = listOf(taskName, taskStatus).filter { it.isNotBlank() }.joinToString(" · ")
+            if (detail.isNotBlank()) {
+                messages += AntigravityMessage(
+                    id = "agy-step-task-$idx",
+                    role = AntigravityRole.TOOL,
+                    text = detail,
+                    title = taskName.ifBlank { "更新进度" },
+                    detail = detail,
+                    toolName = "update_goal",
+                    running = isRunning,
+                    failed = isFailed,
+                    stepIndex = idx,
+                )
+            }
+            return@forEachIndexed
+        }
+
+        (step.agsObj("browserSubagent") ?: step.agsObj("invokeSubagent") ?: step.agsObj("subagent"))?.let { sa ->
+            val desc = sa.agsStr("taskName")?.takeIf { it.isNotBlank() }
+                ?: sa.agsStr("role")?.takeIf { it.isNotBlank() }
+                ?: sa.agsStr("task")?.takeIf { it.isNotBlank() }
+                ?: sa.agsStr("prompt")?.take(160).orEmpty()
+            messages += AntigravityMessage(
+                id = "agy-step-sub-$idx",
+                role = AntigravityRole.TOOL,
+                text = desc,
+                title = "子智能体",
+                detail = desc,
+                toolName = "subagent",
                 running = isRunning,
                 failed = isFailed,
                 stepIndex = idx,
@@ -2289,6 +2636,28 @@ internal fun parseCascadeTrajectorySteps(snap: AntigravityConnectClient.Trajecto
                 stepIndex = idx,
                 interactionKind = "approval",
             )
+            return@forEachIndexed
+        }
+
+        // 通用兜底：新版 Antigravity 新增的工具步骤不再静默丢弃，按负载键与摘要展示实时轨迹
+        val genericEntry = step.entries.firstOrNull { (k, v) ->
+            v is JsonObject && k !in IGNORED_GENERIC_STEP_KEYS
+        }
+        if (genericEntry != null) {
+            val payload = genericEntry.value as JsonObject
+            val label = formatGenericStepLabel(genericEntry.key, step.agsStr("type"))
+            val summary = extractGenericStepSummary(payload)
+            messages += AntigravityMessage(
+                id = "agy-step-gen-$idx",
+                role = AntigravityRole.TOOL,
+                text = summary,
+                title = label,
+                detail = summary.ifBlank { payload.toString().take(300) },
+                toolName = genericEntry.key,
+                running = isRunning,
+                failed = isFailed,
+                stepIndex = idx,
+            )
         }
     }
 
@@ -2298,6 +2667,34 @@ internal fun parseCascadeTrajectorySteps(snap: AntigravityConnectClient.Trajecto
         queuedItems = queuedItems,
         todos = todos,
     )
+}
+
+private val IGNORED_GENERIC_STEP_KEYS = setOf(
+    "metadata",
+    "requestedInteraction",
+    "checkpoint",
+    "conversationHistory",
+    "ephemeralMessage",
+    "knowledgeArtifacts",
+    "systemMessage",
+)
+
+private fun formatGenericStepLabel(payloadKey: String, stepType: String?): String {
+    val cleanType = stepType?.removePrefix("CORTEX_STEP_TYPE_")?.takeIf { it.isNotBlank() }
+    val raw = cleanType ?: payloadKey
+    return raw.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
+}
+
+private fun extractGenericStepSummary(payload: JsonObject): String {
+    val preferredKeys = listOf(
+        "description", "title", "taskName", "focus", "commandLine", "command",
+        "absolutePathUri", "targetFile", "filePath", "path", "query", "pattern", "url", "name", "toolName",
+    )
+    for (k in preferredKeys) {
+        val v = payload.agsStr(k)?.removePrefix("file://")?.trim()
+        if (!v.isNullOrBlank()) return v.take(240)
+    }
+    return ""
 }
 
 internal fun parseAntigravityUserChunkAttachment(
