@@ -272,6 +272,7 @@ Download installers from [GitHub Releases](https://github.com/kdczyz/dsh-quaybot
   - **Windows (x64)**: `acdRemote-<ver>-win-x64-setup.exe` (installer) / `-portable.exe` (portable);
   - **Linux (x64)**: `acdRemote-<ver>-linux-x86_64.AppImage` / `amd64.deb`;
   - **Checksums**: `SHA256SUMS-acdRemote.txt`.
+- **On-device Local DSH Prebuilt Bundle ([`kdczyz/dshphone`](https://github.com/kdczyz/dshphone))**: This repository only builds QuayBot and acdRemote. Layered local-DSH bundles are built and published on schedule in [`kdczyz/dshphone`](https://github.com/kdczyz/dshphone) with the rolling manifest at [`https://github.com/kdczyz/dshphone/releases/download/local-dsh-latest/manifest.json`](https://github.com/kdczyz/dshphone/releases/download/local-dsh-latest/manifest.json).
 
 ### Run & Build acdRemote from Source
 
@@ -336,6 +337,7 @@ keyPassword=...
 - [Delivery & Troubleshooting Notes](./docs/DELIVERY.md)
 - [Session Menu API Mapping](./docs/SESSION-MENU-API-MAPPING.md) / [Settings API Mapping](./docs/SETTINGS-API-MAPPING.md)
 - [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote) — Independent repo: cross-platform desktop relay host client (automatically built and published alongside every QuayBot release)
+- [`kdczyz/dshphone`](https://github.com/kdczyz/dshphone) — Independent repo: scheduled builds and releases for on-device local DSH prebuilt bundles (rolling tag `local-dsh-latest`)
 - [`server/`](./server/) — Remote host bootstrap scripts, `launchd` / `systemd` units, and `Caddyfile`
 
 ---

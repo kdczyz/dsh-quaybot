@@ -38,8 +38,8 @@ data class AppUpdateCheckResult(
 
 /**
  * GitHub Releases 客户端版本检查器：
- * - 拉取仓库 Release 列表，而非 `/releases/latest`：因为仓库同时托管 `local-dsh-*` 本机引擎预构建包，
- *   `/releases/latest` 会命中非客户端 Release；
+ * - 拉取仓库 Release 列表，而非 `/releases/latest`：兼容仓库历史上曾托管的 `local-dsh-*` 本机引擎预构建包
+ *   （新整包已迁移至独立仓库 `kdczyz/dshphone`），避免 `/releases/latest` 命中非客户端 Release；
  * - 过滤掉草稿、预发布、非客户端标签（如 `local-dsh-*`）以及不含有效 APK 附件的 Release；
  * - 按语义化版本号选出最高版本，并结合当前构建变体挑选最匹配的 APK 与 `.sha256` 校验文件。
  */
@@ -150,7 +150,7 @@ object GitHubReleaseChecker {
         if (dto.prerelease && !includePrerelease) return null
         val tag = dto.tagName.trim()
         if (tag.isBlank()) return null
-        // 明确排除本机 DSH 引擎预构建包 Release（local-dsh-latest / local-dsh-v0.3.0-rc.2 等）
+        // 兼容过滤历史上曾在本仓库发布的本机 DSH 引擎预构建包 Release（local-dsh-latest / local-dsh-v0.3.0-rc.2 等）
         if (tag.startsWith("local-dsh", ignoreCase = true)) return null
 
         val assets = dto.assets

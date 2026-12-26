@@ -60,8 +60,8 @@ data class LocalDshUpdateCheckResult(
  */
 object LocalDshBundle {
 
-    /** 默认发布仓库与固定滚动 Release Tag（与 `.github/workflows/build-local-dsh-bundle.yml` 一致）。 */
-    const val DEFAULT_GITHUB_REPO = "kdczyz/dsh-quaybot"
+    /** 默认发布仓库与固定滚动 Release Tag（由独立仓库 `kdczyz/dshphone` 定时构建发布）。 */
+    const val DEFAULT_GITHUB_REPO = "kdczyz/dshphone"
     const val DEFAULT_RELEASE_TAG = "local-dsh-latest"
     const val MANIFEST_FILE_NAME = "manifest.json"
 

@@ -297,6 +297,7 @@ app/src/main/java/com/dsh/remote/
   - **Windows（x64）**：`acdRemote-<ver>-win-x64-setup.exe`（安装器） / `-portable.exe`（便携版）；
   - **Linux（x64）**：`acdRemote-<ver>-linux-x86_64.AppImage` / `amd64.deb`；
   - **校验文件**：`SHA256SUMS-acdRemote.txt`。
+- **手机端本机 DSH 预构建整包（独立仓库 [`kdczyz/dshphone`](https://github.com/kdczyz/dshphone)）**：本仓库仅构建 QuayBot 与 acdRemote，本机 DSH 分层整包已迁移至 [`kdczyz/dshphone`](https://github.com/kdczyz/dshphone) 定时构建与发布，滚动下载清单地址：[`https://github.com/kdczyz/dshphone/releases/download/local-dsh-latest/manifest.json`](https://github.com/kdczyz/dshphone/releases/download/local-dsh-latest/manifest.json)。
 
 ### acdRemote 源码运行与打包
 
@@ -361,6 +362,7 @@ keyPassword=...
 - [逐轮故障复盘（真机日志 → 根因 → 修法）](./docs/DELIVERY.md)
 - [会话菜单 API 映射](./docs/SESSION-MENU-API-MAPPING.md) / [设置 API 映射](./docs/SETTINGS-API-MAPPING.md)
 - [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote) — 独立仓库：三端桌面聚合中继宿主机客户端（发版时由本仓库 CI 自动联编并同步发布）
+- [`kdczyz/dshphone`](https://github.com/kdczyz/dshphone) — 独立仓库：手机端（本机 DSH）预构建分层整包定时构建与发布（滚动标签 `local-dsh-latest`）
 - [`server/`](./server/) — 远端初始化脚本、`launchd` / `systemd` 单元与 `Caddyfile`
 
 ---

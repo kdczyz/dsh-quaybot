@@ -273,6 +273,7 @@ app/src/main/java/com/dsh/remote/
   - **Windows（x64）**：`acdRemote-<ver>-win-x64-setup.exe`（インストーラー） / `-portable.exe`（ポータブル版）；
   - **Linux（x64）**：`acdRemote-<ver>-linux-x86_64.AppImage` / `amd64.deb`；
   - **チェックサム**：`SHA256SUMS-acdRemote.txt`。
+- **スマホ端末ローカル DSH 事前ビルドパッケージ（独立リポジトリ [`kdczyz/dshphone`](https://github.com/kdczyz/dshphone)）**：本リポジトリは QuayBot と acdRemote のみをビルドします。端末ローカル DSH の階層パッケージは [`kdczyz/dshphone`](https://github.com/kdczyz/dshphone) で定期ビルド・配信され、ローリングマニフェストは [`https://github.com/kdczyz/dshphone/releases/download/local-dsh-latest/manifest.json`](https://github.com/kdczyz/dshphone/releases/download/local-dsh-latest/manifest.json) です。
 
 ### acdRemote のソース実行・ビルド
 
@@ -337,6 +338,7 @@ keyPassword=...
 - [実機トラブルシューティング記録](./docs/DELIVERY.md)
 - [セッションメニュー API マッピング](./docs/SESSION-MENU-API-MAPPING.md) / [設定 API マッピング](./docs/SETTINGS-API-MAPPING.md)
 - [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote) — 独立リポジトリ：3 プラットフォーム対応デスクトップ統合リレークライアント（リリース時に本リポジトリの CI で自動同時ビルド＆公開）
+- [`kdczyz/dshphone`](https://github.com/kdczyz/dshphone) — 独立リポジトリ：端末ローカル DSH 事前ビルド階層パッケージの定期ビルド・配信（ローリングタグ `local-dsh-latest`）
 - [`server/`](./server/) — リモートホスト構築スクリプト、`launchd` / `systemd` ユニット、`Caddyfile`
 
 ---
