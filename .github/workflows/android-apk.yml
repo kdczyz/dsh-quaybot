@@ -1,10 +1,26 @@
-# Android 统一签名 CI 与发行工作流
+# Android 统一签名 CI 与联合发行工作流
+# 每次推送 v* 标签时，自动并行构建：
+#   1) 本仓库 QuayBot Android APK（统一签名校验）
+#   2) 独立仓库 kdczyz/acdRemote 三端桌面客户端（macOS arm64/x64、Windows x64、Linux x64）
+# 并在同一个 GitHub Release 中同时发布。
 # 需在仓库 Settings -> Secrets and variables -> Actions 配置：
 #   ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD
+# 可选（macOS 正式签名与公证）：
+#   CSC_LINK / CSC_KEY_PASSWORD / APPLE_API_KEY / APPLE_API_KEY_ID / APPLE_API_ISSUER
+#   或 APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID
 name: Android APK CI
 
 on:
   workflow_dispatch:
+    inputs:
+      build_acdremote:
+        description: "同时从 kdczyz/acdRemote 联编三端桌面客户端"
+        type: boolean
+        default: true
+      acdremote_ref:
+        description: "kdczyz/acdRemote 分支/标签/提交（留空默认 main）"
+        required: false
+        default: "main"
   push:
     tags: [ 'v*' ]
   pull_request:
@@ -18,9 +34,11 @@ permissions:
 
 env:
   UNIFIED_CERT_SHA256: '11a1b609f512b00f5ecc5e2eab402d79fd4c349208bb10600b6c34dc1892fc48'
+  ACDREMOTE_REPO: 'kdczyz/acdRemote'
 
 jobs:
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -98,18 +116,164 @@ jobs:
           (cd dist && sha256sum "$(basename "$RELEASE_APK")" > "$(basename "$RELEASE_APK").sha256")
           cat "dist/$(basename "$RELEASE_APK").sha256"
 
-      - name: Upload GitHub Release assets
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Upload Android release artifact
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: quaybot-android-apk
+          path: |
             dist/QuayBot-*.apk
             dist/QuayBot-*.apk.sha256
             !dist/QuayBot-*-debug.apk
             !dist/QuayBot-*-full.apk
             !dist/QuayBot-*-devlog.apk
-          generate_release_notes: true
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Cleanup keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/quaybot-unified.keystore" "$GITHUB_WORKSPACE/keystore.properties"
+
+  build-acdremote:
+    name: Build acdRemote (${{ matrix.label }})
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_acdremote)
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: acdremote-src
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS-arm64-x64
+            os: macos-15-intel
+            platform: mac
+            arch: arm64-x64
+            artifact: acdremote-mac
+          - label: Windows-x64
+            os: windows-latest
+            platform: win
+            arch: x64
+            artifact: acdremote-win-x64
+          - label: Linux-x64
+            os: ubuntu-latest
+            platform: linux
+            arch: x64
+            artifact: acdremote-linux-x64
+
+    steps:
+      - name: Checkout acdRemote repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ACDREMOTE_REPO }}
+          ref: ${{ github.event.inputs.acdremote_ref || 'main' }}
+          path: acdremote-src
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: acdremote-src/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: node --test --test-concurrency=1 test/*.test.mjs
+
+      - name: Build macOS (arm64 + x64)
+        if: matrix.platform == 'mac'
+        env:
+          RAW_CSC_LINK: ${{ secrets.CSC_LINK }}
+          RAW_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          RAW_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          RAW_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          RAW_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          RAW_APPLE_ID: ${{ secrets.APPLE_ID }}
+          RAW_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          RAW_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$RAW_CSC_LINK" ]; then
+            export CSC_LINK="$RAW_CSC_LINK"
+            [ -n "$RAW_CSC_KEY_PASSWORD" ] && export CSC_KEY_PASSWORD="$RAW_CSC_KEY_PASSWORD"
+            [ -n "$RAW_APPLE_API_KEY" ] && export APPLE_API_KEY="$RAW_APPLE_API_KEY"
+            [ -n "$RAW_APPLE_API_KEY_ID" ] && export APPLE_API_KEY_ID="$RAW_APPLE_API_KEY_ID"
+            [ -n "$RAW_APPLE_API_ISSUER" ] && export APPLE_API_ISSUER="$RAW_APPLE_API_ISSUER"
+            [ -n "$RAW_APPLE_ID" ] && export APPLE_ID="$RAW_APPLE_ID"
+            [ -n "$RAW_APPLE_APP_SPECIFIC_PASSWORD" ] && export APPLE_APP_SPECIFIC_PASSWORD="$RAW_APPLE_APP_SPECIFIC_PASSWORD"
+            [ -n "$RAW_APPLE_TEAM_ID" ] && export APPLE_TEAM_ID="$RAW_APPLE_TEAM_ID"
+            npx electron-builder --mac dmg zip --arm64 --publish never
+            npx electron-builder --mac dmg zip --x64 --publish never
+          else
+            npx electron-builder --mac dmg zip --arm64 --publish never -c.mac.identity=- -c.mac.notarize=false
+            npx electron-builder --mac dmg zip --x64 --publish never -c.mac.identity=- -c.mac.notarize=false
+          fi
+
+      - name: Build Windows (${{ matrix.arch }})
+        if: matrix.platform == 'win'
+        shell: bash
+        run: npx electron-builder --win nsis portable --${{ matrix.arch }} --publish never
+
+      - name: Build Linux (${{ matrix.arch }})
+        if: matrix.platform == 'linux'
+        run: npx electron-builder --linux AppImage deb --${{ matrix.arch }} --publish never
+
+      - name: Collect desktop release artifacts
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          shopt -s nullglob
+          for f in dist/*.dmg dist/*.zip dist/*.exe dist/*.AppImage dist/*.deb; do
+            cp "$f" release-assets/
+          done
+          ls -lh release-assets/
+          count=$(ls -1 release-assets/ | wc -l | tr -d ' ')
+          if [ "$count" -eq 0 ]; then
+            echo "No release artifacts found in dist/" >&2
+            ls -la dist/ >&2
+            exit 1
+          fi
+
+      - name: Upload acdRemote build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: acdremote-src/release-assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish Combined GitHub Release
+    needs: [ build, build-acdremote ]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: quaybot-android-apk
+          path: release-assets
+
+      - name: Download acdRemote desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: acdremote-*
+          path: acdremote-assets
+          merge-multiple: true
+
+      - name: Generate acdRemote SHA256 checksums and merge assets
+        run: |
+          set -euo pipefail
+          (cd acdremote-assets && sha256sum * > SHA256SUMS-acdRemote.txt && cat SHA256SUMS-acdRemote.txt)
+          cp acdremote-assets/* release-assets/
+          ls -lh release-assets/
+
+      - name: Upload GitHub Release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

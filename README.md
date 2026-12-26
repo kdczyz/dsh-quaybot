@@ -54,7 +54,7 @@
 | **PC 端 BOT 虚拟屏** | 手机远程实时看清并接管 PC 上 BOT 的桌面操作，低带宽不卡顿 | `DSH1` 二进制增量瓦片流（WebSocket 双向复用）+ 跨平台 MicroVM（Linux / WSL2 / macOS VZ）+ 物理全屏触控与 `NEED_HUMAN` 接管 |
 | **多 BOT 通信与群聊协作** | 单 Agent 上下文过载，复杂任务需要多角色分工、讨论与接力 | `/botmode/api/*` 团队编排 + 自动/主控群聊调度 + 独立模型/审批/会话槽位 + 审批/提问/接管高优推送 + 定时例程与产物收发 |
 | **Remote 端到端加密策略** | 跨公网中转不能信任中继服务器，且要兼顾扫码、口令与账号免密 | **E2EE v2**（ECDH P-256 + HKDF-SHA256 + AES-256-GCM + `tunnelId` 强域分离）+ 零知识 PBKDF2 口令认证 + 中转盲转发 + PSK 在线轮换 |
-| **acdRemote 桌面端** | 一台电脑同时托管多个 Agent，需要跨平台后台托盘与零配置安全中继 | 已合并至 [`acdRemote/`](./acdRemote/)；聚合 **DSH / Antigravity / Codex / Hermes** 四端、内置 BotScreen 与主屏幕共享、系统钥匙串保险库、LAN 直连不限速与五项自检 |
+| **acdRemote 桌面端** | 一台电脑同时托管多个 Agent，需要跨平台后台托盘与零配置安全中继 | 独立仓库 [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote)；聚合 **DSH / Antigravity / Codex / Hermes** 四端、内置 BotScreen 与主屏幕共享、系统钥匙串保险库、LAN 直连不限速与五项自检，每次 QuayBot 发版自动联编同步发布 |
 
 ### 实机展示
 
@@ -72,7 +72,7 @@
 
 ## acdRemote 桌面端控制台
 
-[`acdRemote`](./acdRemote/) 现已正式并入本仓库，为 **macOS（arm64 / x64）**、**Windows（x64）** 与 **Linux（x64）** 提供统一的桌面登录与 E2EE 聚合中继宿主机客户端。登录一个账号即可将本机的 **DSH Web**、**Antigravity Desktop Hub**、**Codex** 与 **Hermes Gateway** 四端能力、内置 **BotScreen 虚拟屏** 与 **主屏幕共享** 安全挂载到同一加密节点。
+[`acdRemote`](https://github.com/kdczyz/acdRemote) 作为独立仓库维护，为 **macOS（arm64 / x64）**、**Windows（x64）** 与 **Linux（x64）** 提供统一的桌面登录与 E2EE 聚合中继宿主机客户端；每次本仓库推送新的 `v*` 发布标签时，CI 会自动拉取 `kdczyz/acdRemote` 源码联编三端安装包，并与 QuayBot Android APK 一并发布在同一个 Release 中。登录一个账号即可将本机的 **DSH Web**、**Antigravity Desktop Hub**、**Codex** 与 **Hermes Gateway** 四端能力、内置 **BotScreen 虚拟屏** 与 **主屏幕共享** 安全挂载到同一加密节点。
 
 > 以下界面截图已对真实邮箱、设备 ID、公网入口后缀、指纹、局域网 IP 及主机名做脱敏遮挡处理。
 
@@ -289,20 +289,19 @@ app/src/main/java/com/dsh/remote/
 
 ### 直接安装发行版
 
-前往 [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) 下载对应平台安装包：
+前往 [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) 下载对应平台安装包（每次 `v*` 发行版自动同步构建 Android 与三端桌面安装包）：
 
-- **Android 客户端（`v*`）**：下载 `QuayBot-1.1.8.apk`（无混淆完整包，支持应用内自动检测与更新）。
-- **acdRemote 桌面端（`acdremote-v*`）**：
-  - **macOS（arm64 / x64）**：`acdRemote-1.2.0-mac-<arch>.dmg` / `.zip`（若为 ad-hoc 本地签名版本，首次打开如提示“无法验证开发者”，可执行 `xattr -cr /Applications/acdRemote.app` 后启动）；
-  - **Windows（x64）**：`acdRemote-1.2.0-win-x64-setup.exe`（安装器） / `-portable.exe`（便携版）；
-  - **Linux（x64）**：`acdRemote-1.2.0-linux-x86_64.AppImage` / `amd64.deb`；
-  - **校验文件**：`SHA256SUMS.txt`。
-
-> 说明：桌面端 Release 使用独立标签 `acdremote-v*`，不会影响 QuayBot Android App 对最新版 APK 的更新检测。
+- **Android 客户端**：下载 `QuayBot-<ver>.apk`（无混淆完整包，支持应用内自动检测与更新）及 `QuayBot-<ver>.apk.sha256`。
+- **acdRemote 桌面端（来自独立仓库 [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote)）**：
+  - **macOS（arm64 / x64）**：`acdRemote-<ver>-mac-<arch>.dmg` / `.zip`（若为 ad-hoc 本地签名版本，首次打开如提示“无法验证开发者”，可执行 `xattr -cr /Applications/acdRemote.app` 后启动）；
+  - **Windows（x64）**：`acdRemote-<ver>-win-x64-setup.exe`（安装器） / `-portable.exe`（便携版）；
+  - **Linux（x64）**：`acdRemote-<ver>-linux-x86_64.AppImage` / `amd64.deb`；
+  - **校验文件**：`SHA256SUMS-acdRemote.txt`。
 
 ### acdRemote 源码运行与打包
 
 ```bash
+git clone https://github.com/kdczyz/acdRemote.git
 cd acdRemote
 npm install
 npm test                    # 运行单元测试
@@ -312,7 +311,7 @@ npm run desktop:build:win   # Windows NSIS / Portable
 npm run desktop:build:linux # Linux AppImage / deb
 ```
 
-更多细节见 [`acdRemote/README.md`](./acdRemote/README.md)。
+更多细节见 [`kdczyz/acdRemote` README](https://github.com/kdczyz/acdRemote#readme)。
 
 ### Android 源码构建
 
@@ -361,7 +360,7 @@ keyPassword=...
 - [Bot 形象模块（Image-bot / Grok 引擎）](./docs/BOT-AVATAR.md)
 - [逐轮故障复盘（真机日志 → 根因 → 修法）](./docs/DELIVERY.md)
 - [会话菜单 API 映射](./docs/SESSION-MENU-API-MAPPING.md) / [设置 API 映射](./docs/SETTINGS-API-MAPPING.md)
-- [`acdRemote/`](./acdRemote/) — 三端桌面聚合中继宿主机客户端（Electron + 零依赖核心引擎 + 内置虚拟屏/主屏幕共享）
+- [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote) — 独立仓库：三端桌面聚合中继宿主机客户端（发版时由本仓库 CI 自动联编并同步发布）
 - [`server/`](./server/) — 远端初始化脚本、`launchd` / `systemd` 单元与 `Caddyfile`
 
 ---

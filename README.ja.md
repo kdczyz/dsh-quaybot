@@ -54,13 +54,13 @@ AI エージェントのオーケストレーションと人機協調のため�
 | **PC 側 BOT 仮想スクリーン** | モバイル回線からでも PC 上の BOT デスクトップを低遅延・低帯域で監視／操作したい | WebSocket 双方向多重化の `DSH1` バイナリ差分タイルストリーム + クロスプラットフォーム MicroVM（Linux / WSL2 / macOS VZ）+ 物理全画面タッチ＆`NEED_HUMAN` 引き継ぎ |
 | **マルチ BOT 通信＆グループチャット** | 単一エージェントのコンテキスト過負荷を超え、専門ロールで議論・分担したい | `/botmode/api/*` チーム編成 + `auto` / `leadBotId` ルーム制御 + BOT 別モデル／承認ポリシー／複数チャットスロット + 高優先度通知・定期ルーチン・成果物送受信 |
 | **Remote 暗号化戦略（E2EE v2）** | 中継サーバーを信頼せずにインターネット越しで安全かつ手軽にリモート接続したい | **E2EE v2**（ECDH P-256 + HKDF-SHA256 + AES-256-GCM + `tunnelId` 強ドメイン分離）+ ゼロ知識 PBKDF2 パスワード認証 + ブラインド中継 + PSK オンラインローテーション |
-| **acdRemote デスクトップ** | 1 台の PC で複数エージェントを統合し、安全な常駐リレーを提供したい | [`acdRemote/`](./acdRemote/) に統合済；**DSH / Antigravity / Codex / Hermes** 統合、仮想／物理画面共有、OS キーチェーン保管、LAN 無制限直結＆5 項目自己診断 |
+| **acdRemote デスクトップ** | 1 台の PC で複数エージェントを統合し、安全な常駐リレーを提供したい | 独立リポジトリ [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote)；**DSH / Antigravity / Codex / Hermes** 統合、仮想／物理画面共有、OS キーチェーン保管、LAN 無制限直結＆5 項目自己診断（QuayBot リリース時に自動同時ビルド＆公開） |
 
 ---
 
 ## acdRemote デスクトップコンソール
 
-[`acdRemote`](./acdRemote/) は本リポジトリへ統合された **macOS（arm64 / x64）**・**Windows（x64）**・**Linux（x64）** 向けのデスクトップログイン＆ E2EE 統合リレークライアントです。1 つのアカウントでログインするだけで、**DSH Web**・**Antigravity Desktop Hub**・**Codex**・**Hermes Gateway** の 4 エージェント、内蔵 **BotScreen 仮想スクリーン**、**物理主画面共有** を単一の暗号化ノードに集約できます。
+[`acdRemote`](https://github.com/kdczyz/acdRemote) は独立リポジトリとして管理される **macOS（arm64 / x64）**・**Windows（x64）**・**Linux（x64）** 向けのデスクトップログイン＆ E2EE 統合リレークライアントです。本リポジトリで新しい `v*` タグを公開するたびに、CI が `kdczyz/acdRemote` を自動取得して 3 プラットフォーム版をビルドし、QuayBot Android APK と同時に同一 Release へ公開します。1 つのアカウントでログインするだけで、**DSH Web**・**Antigravity Desktop Hub**・**Codex**・**Hermes Gateway** の 4 エージェント、内蔵 **BotScreen 仮想スクリーン**、**物理主画面共有** を単一の暗号化ノードに集約できます。
 
 > スクリーンショット内のメールアドレス・デバイス ID・公開 URL 末尾・フィンガープリント・LAN IP・ホスト名はマスク処理済みです。
 
@@ -265,20 +265,19 @@ app/src/main/java/com/dsh/remote/
 
 ### リリース版の直接インストール
 
-[GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) から各プラットフォーム向けパッケージをダウンロードできます：
+[GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) から各プラットフォーム向けパッケージをダウンロードできます（`v*` リリース時に Android とデスクトップ版を同時生成）：
 
-- **Android クライアント（`v*`）**：`QuayBot-1.1.8.apk`（難読化なし・単一パッケージ、アプリ内自動更新対応）。
-- **acdRemote デスクトップ（`acdremote-v*`）**：
-  - **macOS（arm64 / x64）**：`acdRemote-1.2.0-mac-<arch>.dmg` / `.zip`（ad-hoc 署名版で起動警告が出る場合は `xattr -cr /Applications/acdRemote.app` を実行）；
-  - **Windows（x64）**：`acdRemote-1.2.0-win-x64-setup.exe`（インストーラー） / `-portable.exe`（ポータブル版）；
-  - **Linux（x64）**：`acdRemote-1.2.0-linux-x86_64.AppImage` / `amd64.deb`；
-  - **チェックサム**：`SHA256SUMS.txt`。
-
-> 注：デスクトップ版は専用タグ `acdremote-v*` で公開されるため、Android アプリの自動更新判定には影響しません。
+- **Android クライアント**：`QuayBot-<ver>.apk`（難読化なし・単一パッケージ、アプリ内自動更新対応）および `QuayBot-<ver>.apk.sha256`。
+- **acdRemote デスクトップ（独立リポジトリ [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote) より自動ビルド）**：
+  - **macOS（arm64 / x64）**：`acdRemote-<ver>-mac-<arch>.dmg` / `.zip`（ad-hoc 署名版で起動警告が出る場合は `xattr -cr /Applications/acdRemote.app` を実行）；
+  - **Windows（x64）**：`acdRemote-<ver>-win-x64-setup.exe`（インストーラー） / `-portable.exe`（ポータブル版）；
+  - **Linux（x64）**：`acdRemote-<ver>-linux-x86_64.AppImage` / `amd64.deb`；
+  - **チェックサム**：`SHA256SUMS-acdRemote.txt`。
 
 ### acdRemote のソース実行・ビルド
 
 ```bash
+git clone https://github.com/kdczyz/acdRemote.git
 cd acdRemote
 npm install
 npm test
@@ -288,7 +287,7 @@ npm run desktop:build:win
 npm run desktop:build:linux
 ```
 
-詳細は [`acdRemote/README.md`](./acdRemote/README.md) を参照してください。
+詳細は [`kdczyz/acdRemote` README](https://github.com/kdczyz/acdRemote#readme) を参照してください。
 
 ### Android のソースからのビルド
 
@@ -337,7 +336,7 @@ keyPassword=...
 - [Bot アバターモジュール](./docs/BOT-AVATAR.md)
 - [実機トラブルシューティング記録](./docs/DELIVERY.md)
 - [セッションメニュー API マッピング](./docs/SESSION-MENU-API-MAPPING.md) / [設定 API マッピング](./docs/SETTINGS-API-MAPPING.md)
-- [`acdRemote/`](./acdRemote/) — 3 プラットフォーム対応デスクトップ統合リレークライアント（Electron + ゼロ依存コア + 仮想／主画面共有）
+- [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote) — 独立リポジトリ：3 プラットフォーム対応デスクトップ統合リレークライアント（リリース時に本リポジトリの CI で自動同時ビルド＆公開）
 - [`server/`](./server/) — リモートホスト構築スクリプト、`launchd` / `systemd` ユニット、`Caddyfile`
 
 ---

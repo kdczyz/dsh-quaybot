@@ -54,13 +54,13 @@ Managing autonomous AI agents from a mobile browser breaks down quickly once you
 | **PC BOT Virtual Screen** | Watch and take over remote PC bot desktops smoothly over mobile networks | `DSH1` binary incremental tile stream over multiplexed WebSocket + cross-platform MicroVMs (Linux / WSL2 / macOS VZ) + edge-to-edge touch & `NEED_HUMAN` takeover |
 | **Multi-BOT Group Chat** | Scale beyond a single overloaded agent with specialized team roles | `/botmode/api/*` orchestration + `auto` / `leadBotId` room scheduling + per-bot models/policies/chat slots + high-priority approvals, questions, routines & artifacts |
 | **Remote E2EE Strategy** | Relay traffic across the internet without trusting the relay server | **E2EE v2** (ECDH P-256 + HKDF-SHA256 + AES-256-GCM + `tunnelId` domain separation) + zero-knowledge PBKDF2 password auth + blind relay + online PSK rotation |
-| **acdRemote Desktop** | Host multiple local agents behind one secure cross-platform tray client | Merged into [`acdRemote/`](./acdRemote/); aggregates **DSH / Antigravity / Codex / Hermes**, embedded BotScreen & host-screen sharing, Keychain vault, unlimited LAN direct, and 5-item diagnostics |
+| **acdRemote Desktop** | Host multiple local agents behind one secure cross-platform tray client | Independent repo [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote); aggregates **DSH / Antigravity / Codex / Hermes**, embedded BotScreen & host-screen sharing, Keychain vault, unlimited LAN direct, and 5-item diagnostics; automatically built & released with every QuayBot release |
 
 ---
 
 ## acdRemote Desktop Console
 
-[`acdRemote`](./acdRemote/) is now integrated directly into this repository as the desktop login and E2EE relay host client for **macOS (arm64 / x64)**, **Windows (x64)**, and **Linux (x64)**. Sign in once to expose **DSH Web**, **Antigravity Desktop Hub**, **Codex**, **Hermes Gateway**, embedded **BotScreen virtual desktops**, and **physical host-screen sharing** through a single encrypted node.
+[`acdRemote`](https://github.com/kdczyz/acdRemote) is maintained in its own repository as the desktop login and E2EE relay host client for **macOS (arm64 / x64)**, **Windows (x64)**, and **Linux (x64)**. Every `v*` release tag pushed to this repository automatically checks out `kdczyz/acdRemote`, builds all three desktop platforms, and publishes them alongside the QuayBot Android APK in the same GitHub Release. Sign in once to expose **DSH Web**, **Antigravity Desktop Hub**, **Codex**, **Hermes Gateway**, embedded **BotScreen virtual desktops**, and **physical host-screen sharing** through a single encrypted node.
 
 > Screenshots below redact personal email, device ID, public tunnel suffix, fingerprint, LAN IP, and hostname.
 
@@ -264,20 +264,19 @@ app/src/main/java/com/dsh/remote/
 
 ### Download Prebuilt Releases
 
-Download installers from [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases):
+Download installers from [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) (every `v*` release automatically builds and bundles both Android and desktop installers):
 
-- **Android App (`v*`)**: `QuayBot-1.1.8.apk` (unobfuscated unified build with built-in update checks).
-- **acdRemote Desktop (`acdremote-v*`)**:
-  - **macOS (arm64 / x64)**: `acdRemote-1.2.0-mac-<arch>.dmg` / `.zip` (for ad-hoc local builds, run `xattr -cr /Applications/acdRemote.app` before first launch if Gatekeeper warns);
-  - **Windows (x64)**: `acdRemote-1.2.0-win-x64-setup.exe` (installer) / `-portable.exe` (portable);
-  - **Linux (x64)**: `acdRemote-1.2.0-linux-x86_64.AppImage` / `amd64.deb`;
-  - **Checksums**: `SHA256SUMS.txt`.
-
-> Note: Desktop releases use the dedicated `acdremote-v*` tag prefix and never hijack Android App update checks.
+- **Android App**: `QuayBot-<ver>.apk` (unobfuscated unified build with built-in update checks) and `QuayBot-<ver>.apk.sha256`.
+- **acdRemote Desktop (built from [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote))**:
+  - **macOS (arm64 / x64)**: `acdRemote-<ver>-mac-<arch>.dmg` / `.zip` (for ad-hoc local builds, run `xattr -cr /Applications/acdRemote.app` before first launch if Gatekeeper warns);
+  - **Windows (x64)**: `acdRemote-<ver>-win-x64-setup.exe` (installer) / `-portable.exe` (portable);
+  - **Linux (x64)**: `acdRemote-<ver>-linux-x86_64.AppImage` / `amd64.deb`;
+  - **Checksums**: `SHA256SUMS-acdRemote.txt`.
 
 ### Run & Build acdRemote from Source
 
 ```bash
+git clone https://github.com/kdczyz/acdRemote.git
 cd acdRemote
 npm install
 npm test
@@ -287,7 +286,7 @@ npm run desktop:build:win
 npm run desktop:build:linux
 ```
 
-See [`acdRemote/README.md`](./acdRemote/README.md) for full details.
+See the [`kdczyz/acdRemote` README](https://github.com/kdczyz/acdRemote#readme) for full details.
 
 ### Build Android from Source
 
@@ -336,7 +335,7 @@ keyPassword=...
 - [Bot Avatar Module](./docs/BOT-AVATAR.md)
 - [Delivery & Troubleshooting Notes](./docs/DELIVERY.md)
 - [Session Menu API Mapping](./docs/SESSION-MENU-API-MAPPING.md) / [Settings API Mapping](./docs/SETTINGS-API-MAPPING.md)
-- [`acdRemote/`](./acdRemote/) — Cross-platform desktop relay host client (Electron, zero-dependency core engine, embedded virtual/host screen)
+- [`kdczyz/acdRemote`](https://github.com/kdczyz/acdRemote) — Independent repo: cross-platform desktop relay host client (automatically built and published alongside every QuayBot release)
 - [`server/`](./server/) — Remote host bootstrap scripts, `launchd` / `systemd` units, and `Caddyfile`
 
 ---
