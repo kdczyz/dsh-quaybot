@@ -205,9 +205,11 @@ test('lan-direct excludes bridge100, strips spoofed relay header, and stamps x-d
 test('gateway-agent persists bound lanPort to status file and tags relay traffic with x-dsh-via-relay', async () => {
   const dir = makeTempDir('acd-gw-lan-')
   const statusPath = join(dir, 'gateway-agent-status.json')
-  let capturedHeaders = null
+  let relayCapturedHeaders = null
   const localSrv = http.createServer((req, res) => {
-    capturedHeaders = { ...req.headers }
+    if (req.headers['x-forwarded-host'] === 'relay.test') {
+      relayCapturedHeaders = { ...req.headers }
+    }
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ ok: true }))
   })
@@ -251,7 +253,7 @@ test('gateway-agent persists bound lanPort to status file and tags relay traffic
     while (Date.now() < deadline) {
       try {
         const parsed = JSON.parse(readFileSync(statusPath, 'utf8'))
-        if (parsed.lanPort > 0 && capturedHeaders) {
+        if (parsed.lanPort > 0 && relayCapturedHeaders) {
           st = parsed
           break
         }
@@ -260,8 +262,9 @@ test('gateway-agent persists bound lanPort to status file and tags relay traffic
     }
     assert.ok(st && st.lanPort > 0, 'expected bound lanPort in gateway-agent-status.json')
     assert.equal(st.lanDirect, true)
-    assert.equal(capturedHeaders[RELAY_HEADER], '1')
-    assert.equal(capturedHeaders[LAN_HEADER], undefined)
+    assert.ok(relayCapturedHeaders, 'expected relay request to reach local upstream')
+    assert.equal(relayCapturedHeaders[RELAY_HEADER], '1')
+    assert.equal(relayCapturedHeaders[LAN_HEADER], undefined)
   } finally {
     agent.stop()
     await new Promise((r) => localSrv.close(r))
@@ -437,6 +440,15 @@ test('host-screen gives unlimited bitrate on LAN viewers and caps only when a re
   const wsBase = `ws://127.0.0.1:${proxySrv.address().port}/botmode/api/host-screen/ws`
 
   try {
+    const waitFor = async (predicate, msg, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (predicate()) return
+        await new Promise((r) => setTimeout(r, 15))
+      }
+      assert.ok(predicate(), msg)
+    }
+
     // 1. LAN viewer joins -> unlimited bitrate
     const lanWs = await connectWebSocket(`${wsBase}?clientId=lan1`, { headers: { [LAN_HEADER]: '1' } })
     const lanInit = await new Promise((resolve) => {
@@ -447,9 +459,11 @@ test('host-screen gives unlimited bitrate on LAN viewers and caps only when a re
     assert.equal(lanInit.fpsLimited, false)
     assert.equal(bridge.getState().bitrateLimited, false)
     assert.equal(bridge.getState().fpsLimited, false)
-    await new Promise((r) => setTimeout(r, 30))
-    assert.ok(receivedCtrl.some((m) => m.type === 'set_bitrate' && m.unlimited === true))
-    assert.ok(receivedCtrl.some((m) => m.type === 'set_fps' && m.unlimited === true))
+    await waitFor(
+      () => receivedCtrl.some((m) => m.type === 'set_bitrate' && m.unlimited === true)
+        && receivedCtrl.some((m) => m.type === 'set_fps' && m.unlimited === true),
+      'expected unlimited set_bitrate/set_fps for LAN viewer',
+    )
 
     // 2. Relay viewer joins -> relay bitrate cap (4000 kbps) and relay fps cap (30 fps) activate
     receivedCtrl.length = 0
@@ -462,18 +476,22 @@ test('host-screen gives unlimited bitrate on LAN viewers and caps only when a re
     assert.equal(relayInit.effectiveBitrateKbps, 4000)
     assert.equal(relayInit.fpsLimited, true)
     assert.equal(relayInit.effectiveFps, 30)
-    await new Promise((r) => setTimeout(r, 30))
-    assert.ok(receivedCtrl.some((m) => m.type === 'set_bitrate' && m.unlimited === false && m.kbps === 4000))
-    assert.ok(receivedCtrl.some((m) => m.type === 'set_fps' && m.unlimited === false && m.fps === 30))
+    await waitFor(
+      () => receivedCtrl.some((m) => m.type === 'set_bitrate' && m.unlimited === false && m.kbps === 4000)
+        && receivedCtrl.some((m) => m.type === 'set_fps' && m.unlimited === false && m.fps === 30),
+      'expected capped set_bitrate/set_fps when relay viewer joins',
+    )
 
     // 3. Relay viewer leaves -> LAN viewer immediately reverts to unlimited bitrate and unlimited fps
     receivedCtrl.length = 0
     relayWs.close(1000, 'bye')
-    await new Promise((r) => setTimeout(r, 80))
-    assert.equal(bridge.getState().bitrateLimited, false)
-    assert.equal(bridge.getState().fpsLimited, false)
-    assert.ok(receivedCtrl.some((m) => m.type === 'set_bitrate' && m.unlimited === true))
-    assert.ok(receivedCtrl.some((m) => m.type === 'set_fps' && m.unlimited === true))
+    await waitFor(
+      () => bridge.getState().bitrateLimited === false
+        && bridge.getState().fpsLimited === false
+        && receivedCtrl.some((m) => m.type === 'set_bitrate' && m.unlimited === true)
+        && receivedCtrl.some((m) => m.type === 'set_fps' && m.unlimited === true),
+      'expected unlimited revert after relay viewer disconnects',
+    )
 
     lanWs.close(1000, 'bye')
 
