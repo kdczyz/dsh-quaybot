@@ -2,17 +2,18 @@
 
 <img src="./docs/images/logo.png" alt="QuayBot Logo" width="160" />
 
-<h1>QuayBot</h1>
+<h1>QuayBot &amp; acdRemote</h1>
 
-<p><strong>Carry your DeepSeek Harness (DSH) and multi-BOT team everywhere you go.</strong><br/>
-An open-source native Android client for AI agent orchestration and human-in-the-loop collaboration—combining <strong>E2EE v2 zero-trust encrypted relays</strong>, an <strong>on-device BOT virtual browser (MCP)</strong>, <strong>interactive PC BOT virtual screens</strong>, <strong>multi-BOT group chat orchestration</strong>, <strong>zero-exposure SSH tunnels</strong>, and <strong>local self-hosted DSH</strong>.</p>
+<p><strong>Carry your DeepSeek Harness (DSH) and multi-BOT team everywhere, with a unified desktop host relay across all four agents.</strong><br/>
+An open-source cross-platform suite pairing the native Android client <strong>QuayBot</strong> with the macOS / Windows / Linux desktop host client <strong>acdRemote</strong>—combining <strong>E2EE v2/v3 zero-trust relays</strong>, <strong>DSH / Antigravity / Codex / Hermes aggregation</strong>, an <strong>on-device BOT virtual browser (MCP)</strong>, <strong>interactive PC BOT virtual screens &amp; host-screen sharing</strong>, <strong>multi-BOT group chat orchestration</strong>, <strong>zero-exposure SSH tunnels</strong>, and <strong>local self-hosted DSH</strong>.</p>
 
 <p>
-  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/version-1.1.4-2563EB?style=flat-square" alt="Version" /></a>
-  <img src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform" />
+  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/QuayBot-1.1.8-2563EB?style=flat-square" alt="QuayBot Version" /></a>
+  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/acdRemote-1.2.0-0D9488?style=flat-square" alt="acdRemote Version" /></a>
+  <img src="https://img.shields.io/badge/platform-Android%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux-3DDC84?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.20-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
-  <img src="https://img.shields.io/badge/E2EE-v2%20AES--256--GCM-0EA5E9?style=flat-square" alt="E2EE v2" />
+  <img src="https://img.shields.io/badge/E2EE-v2%2Fv3%20AES--256--GCM-0EA5E9?style=flat-square" alt="E2EE v2/v3" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-10B981?style=flat-square" alt="License" /></a>
 </p>
 
@@ -24,6 +25,7 @@ An open-source native Android client for AI agent orchestration and human-in-the
 
 <p>
   <a href="#core-highlights">Highlights</a> •
+  <a href="#acdremote-desktop-console">acdRemote Desktop</a> •
   <a href="#on-device-mobile-bot-virtual-browser">Mobile Virtual Browser</a> •
   <a href="#pc-bot-virtual-screen">PC Virtual Screen</a> •
   <a href="#multi-bot-communication--group-chat">BOT Group Chat</a> •
@@ -52,6 +54,43 @@ Managing autonomous AI agents from a mobile browser breaks down quickly once you
 | **PC BOT Virtual Screen** | Watch and take over remote PC bot desktops smoothly over mobile networks | `DSH1` binary incremental tile stream over multiplexed WebSocket + cross-platform MicroVMs (Linux / WSL2 / macOS VZ) + edge-to-edge touch & `NEED_HUMAN` takeover |
 | **Multi-BOT Group Chat** | Scale beyond a single overloaded agent with specialized team roles | `/botmode/api/*` orchestration + `auto` / `leadBotId` room scheduling + per-bot models/policies/chat slots + high-priority approvals, questions, routines & artifacts |
 | **Remote E2EE Strategy** | Relay traffic across the internet without trusting the relay server | **E2EE v2** (ECDH P-256 + HKDF-SHA256 + AES-256-GCM + `tunnelId` domain separation) + zero-knowledge PBKDF2 password auth + blind relay + online PSK rotation |
+| **acdRemote Desktop** | Host multiple local agents behind one secure cross-platform tray client | Merged into [`acdRemote/`](./acdRemote/); aggregates **DSH / Antigravity / Codex / Hermes**, embedded BotScreen & host-screen sharing, Keychain vault, unlimited LAN direct, and 5-item diagnostics |
+
+---
+
+## acdRemote Desktop Console
+
+[`acdRemote`](./acdRemote/) is now integrated directly into this repository as the desktop login and E2EE relay host client for **macOS (arm64 / x64)**, **Windows (x64)**, and **Linux (x64)**. Sign in once to expose **DSH Web**, **Antigravity Desktop Hub**, **Codex**, **Hermes Gateway**, embedded **BotScreen virtual desktops**, and **physical host-screen sharing** through a single encrypted node.
+
+> Screenshots below redact personal email, device ID, public tunnel suffix, fingerprint, LAN IP, and hostname.
+
+### 1. Overview
+
+<div align="center">
+  <img src="./docs/images/screenshots/acdremote-overview.png" alt="acdRemote Overview UI" width="820" />
+</div>
+
+- **Node Status & Quick Copy**: Shows the local E2EE proxy port, single-node relay status, device fingerprint, and strict zero-knowledge E2EE badge, with one-click copy for **Device ID**, **Public URL**, and **LAN Direct** endpoint.
+- **Four-Agent Auto Discovery**: Live cards for **DSH Web**, **Antigravity** (Desktop Hub / ConnectRPC), **Codex** (shared `app-server` daemon), and **Hermes** (Gateway with username/password auth) without killing or restarting existing processes.
+- **Screens & Relay Lanes**: Manages embedded **BotScreen** virtual desktops and **Host Screen Sharing** (macOS ScreenCaptureKit / Windows DXGI / Linux X11, unlimited bitrate & fps over LAN, one-click toggle), plus failover and reconnect counters.
+
+### 2. Account & Relay / Network & Security Policy
+
+<div align="center">
+  <img src="./docs/images/screenshots/acdremote-account-relay.png" alt="acdRemote Account and Relay Policy UI" width="820" />
+</div>
+
+- **Client & Keychain Vault**: Displays client version (`1.2.0`), OS secure-storage state (macOS Keychain encrypted vault via `safeStorage`), legacy migration status, and launch-at-login toggle with quick links to the data directory and system login items.
+- **Unlimited LAN & Independent Relay Caps**: Configure local E2EE proxy port, LAN direct port, optional DSH/Hermes ports and data paths, and relay-only caps for desktop bitrate (kbps), fps, file transfer speed (MB/s), and single-file size (MB, `0` = unlimited). **LAN direct traffic is never throttled or size-capped.**
+
+### 3. Logs & Full-Link Diagnostics
+
+<div align="center">
+  <img src="./docs/images/screenshots/acdremote-logs-diagnostics.png" alt="acdRemote Logs and Diagnostics UI" width="820" />
+</div>
+
+- **5-Item Self-Check**: Click **Run Self-Check** to verify DSH, Antigravity, Codex, Hermes, and relay connectivity in one pass.
+- **Live Log Terminal**: Filter by severity, copy, or clear logs in real time; the bottom-left dock summarizes node health and the signed-in account for fast troubleshooting (e.g. macOS Screen Recording permissions).
 
 ---
 
@@ -223,11 +262,34 @@ app/src/main/java/com/dsh/remote/
 
 ## Getting Started
 
-### Download Prebuilt Release
+### Download Prebuilt Releases
 
-Download the single unified release APK `QuayBot-1.1.4.apk` (unobfuscated full build with built-in update checks) from [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases).
+Download installers from [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases):
 
-### Build from Source
+- **Android App (`v*`)**: `QuayBot-1.1.8.apk` (unobfuscated unified build with built-in update checks).
+- **acdRemote Desktop (`acdremote-v*`)**:
+  - **macOS (arm64 / x64)**: `acdRemote-1.2.0-mac-<arch>.dmg` / `.zip` (for ad-hoc local builds, run `xattr -cr /Applications/acdRemote.app` before first launch if Gatekeeper warns);
+  - **Windows (x64)**: `acdRemote-1.2.0-win-x64-setup.exe` (installer) / `-portable.exe` (portable);
+  - **Linux (x64)**: `acdRemote-1.2.0-linux-x86_64.AppImage` / `amd64.deb`;
+  - **Checksums**: `SHA256SUMS.txt`.
+
+> Note: Desktop releases use the dedicated `acdremote-v*` tag prefix and never hijack Android App update checks.
+
+### Run & Build acdRemote from Source
+
+```bash
+cd acdRemote
+npm install
+npm test
+npm run electron
+npm run desktop:build:mac:local
+npm run desktop:build:win
+npm run desktop:build:linux
+```
+
+See [`acdRemote/README.md`](./acdRemote/README.md) for full details.
+
+### Build Android from Source
 
 - **Requirements**: JDK 17+ (JDK 21 in CI), Android SDK 34 (`minSdk 26` / Android 8.0+), bundled Gradle Wrapper.
 
@@ -239,7 +301,7 @@ echo "sdk.dir=$HOME/android-sdk" > local.properties
 # Run unit tests
 ./gradlew :app:testDebugUnitTest
 
-# Build unified release APK -> dist/QuayBot-1.1.4.apk
+# Build unified release APK -> dist/QuayBot-1.1.8.apk
 ./gradlew :app:assembleRelease
 ```
 
@@ -274,6 +336,7 @@ keyPassword=...
 - [Bot Avatar Module](./docs/BOT-AVATAR.md)
 - [Delivery & Troubleshooting Notes](./docs/DELIVERY.md)
 - [Session Menu API Mapping](./docs/SESSION-MENU-API-MAPPING.md) / [Settings API Mapping](./docs/SETTINGS-API-MAPPING.md)
+- [`acdRemote/`](./acdRemote/) — Cross-platform desktop relay host client (Electron, zero-dependency core engine, embedded virtual/host screen)
 - [`server/`](./server/) — Remote host bootstrap scripts, `launchd` / `systemd` units, and `Caddyfile`
 
 ---

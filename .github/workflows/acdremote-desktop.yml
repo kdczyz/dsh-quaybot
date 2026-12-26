@@ -1,0 +1,185 @@
+name: Build acdRemote Desktop Releases
+
+on:
+  push:
+    tags:
+      - "acdremote-v*"
+  pull_request:
+    paths:
+      - "acdRemote/**"
+      - ".github/workflows/acdremote-desktop.yml"
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "是否创建/更新 GitHub Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-acdremote-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: acdRemote
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS-arm64-x64
+            os: macos-15-intel
+            platform: mac
+            arch: arm64-x64
+            artifact: acdRemote-mac
+          - label: Windows-x64
+            os: windows-latest
+            platform: win
+            arch: x64
+            artifact: acdRemote-win-x64
+          - label: Linux-x64
+            os: ubuntu-latest
+            platform: linux
+            arch: x64
+            artifact: acdRemote-linux-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: acdRemote/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: node --test --test-concurrency=1 test/*.test.mjs
+
+      - name: Build macOS (arm64 + x64)
+        if: matrix.platform == 'mac'
+        env:
+          RAW_CSC_LINK: ${{ secrets.CSC_LINK }}
+          RAW_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          RAW_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          RAW_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          RAW_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          RAW_APPLE_ID: ${{ secrets.APPLE_ID }}
+          RAW_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          RAW_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$RAW_CSC_LINK" ]; then
+            export CSC_LINK="$RAW_CSC_LINK"
+            [ -n "$RAW_CSC_KEY_PASSWORD" ] && export CSC_KEY_PASSWORD="$RAW_CSC_KEY_PASSWORD"
+            [ -n "$RAW_APPLE_API_KEY" ] && export APPLE_API_KEY="$RAW_APPLE_API_KEY"
+            [ -n "$RAW_APPLE_API_KEY_ID" ] && export APPLE_API_KEY_ID="$RAW_APPLE_API_KEY_ID"
+            [ -n "$RAW_APPLE_API_ISSUER" ] && export APPLE_API_ISSUER="$RAW_APPLE_API_ISSUER"
+            [ -n "$RAW_APPLE_ID" ] && export APPLE_ID="$RAW_APPLE_ID"
+            [ -n "$RAW_APPLE_APP_SPECIFIC_PASSWORD" ] && export APPLE_APP_SPECIFIC_PASSWORD="$RAW_APPLE_APP_SPECIFIC_PASSWORD"
+            [ -n "$RAW_APPLE_TEAM_ID" ] && export APPLE_TEAM_ID="$RAW_APPLE_TEAM_ID"
+            npx electron-builder --mac dmg zip --arm64 --publish never
+            npx electron-builder --mac dmg zip --x64 --publish never
+          else
+            npx electron-builder --mac dmg zip --arm64 --publish never -c.mac.identity=- -c.mac.notarize=false
+            npx electron-builder --mac dmg zip --x64 --publish never -c.mac.identity=- -c.mac.notarize=false
+          fi
+
+      - name: Build Windows (${{ matrix.arch }})
+        if: matrix.platform == 'win'
+        shell: bash
+        run: npx electron-builder --win nsis portable --${{ matrix.arch }} --publish never
+
+      - name: Build Linux (${{ matrix.arch }})
+        if: matrix.platform == 'linux'
+        run: npx electron-builder --linux AppImage deb --${{ matrix.arch }} --publish never
+
+      - name: Collect release artifacts
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          shopt -s nullglob
+          for f in dist/*.dmg dist/*.zip dist/*.exe dist/*.AppImage dist/*.deb; do
+            cp "$f" release-assets/
+          done
+          ls -lh release-assets/
+          count=$(ls -1 release-assets/ | wc -l | tr -d ' ')
+          if [ "$count" -eq 0 ]; then
+            echo "No release artifacts found in dist/" >&2
+            ls -la dist/ >&2
+            exit 1
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: acdRemote/release-assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish acdRemote GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/acdremote-v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          ver=$(node -p "require('./acdRemote/package.json').version")
+          echo "ver=${ver}" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF}" == refs/tags/acdremote-v* ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=acdremote-v${ver}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: acdRemote 桌面客户端 v${{ steps.meta.outputs.ver }}
+          make_latest: "false"
+          body: |
+            由 GitHub Actions 自动构建的 **acdRemote v${{ steps.meta.outputs.ver }}** 三端桌面宿主机客户端（macOS arm64 / x64、Windows x64、Linux x64）：
+
+            ### 核心特性
+            - 聚合 **DSH Web**、**Antigravity Desktop Hub**、**Codex** 与 **Hermes Gateway** 四端节点接入
+            - 端到端加密（E2EE v2/v3，严格零知识模式）与系统钥匙串密文保险库
+            - 内置 **BotScreen 虚拟屏** 与 **主屏幕共享**（LAN 直连不限码率/帧率与文件大小，中继连接支持独立上限策略）
+            - 内置五项全链路自检与实时日志诊断台
+
+            ### 安装包说明
+            - **macOS**：`.dmg` 与 `.zip`（若仓库未配置 Apple Developer ID 签名证书，当前为 ad-hoc 本地签名版本；首次打开如提示“无法验证开发者”或“已损坏”，可执行 `xattr -cr /Applications/acdRemote.app` 后启动）
+            - **Windows**：`-setup.exe`（NSIS 安装器）与 `-portable.exe`（免安装便携版）
+            - **Linux**：`.AppImage` 与 `.deb`（Debian / Ubuntu）
+            - **校验文件**：`SHA256SUMS.txt`
+
+            > 说明：本 Release 独立于 Android 客户端（`v*`）与本机 DSH 分层整包（`local-dsh-v*`），不会覆盖 QuayBot App 的最新更新检测目标。
+          files: release-assets/*

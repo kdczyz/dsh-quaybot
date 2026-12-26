@@ -8,7 +8,7 @@ keystore.properties
 *.iml
 .idea/
 app/build/
-build/
+/build/
 *.apk
 *.aab
 .kotlin/

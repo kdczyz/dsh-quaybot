@@ -2,17 +2,18 @@
 
 <img src="./docs/images/logo.png" alt="QuayBot Logo" width="160" />
 
-<h1>QuayBot</h1>
+<h1>QuayBot &amp; acdRemote</h1>
 
-<p><strong>随时随地掌控你的 DeepSeek Harness（DSH）与多 BOT 团队。</strong><br/>
-面向 AI Agent 编排与人机协同的开源原生 Android 客户端——集 <strong>E2EE v2 零信任加密中继</strong>、<strong>手机端内置 BOT 虚拟浏览器（MCP）</strong>、<strong>PC 端可交互 BOT 虚拟屏</strong>、<strong>多 BOT 群聊调度</strong>、<strong>零暴露 SSH 隧道</strong>与<strong>本机自托管 DSH</strong> 于一身。</p>
+<p><strong>随时随地掌控你的 DeepSeek Harness（DSH）与多 BOT 团队，桌面端一键聚合四端 Agent 节点。</strong><br/>
+面向 AI Agent 编排与人机协同的开源全端方案：Android 客户端 <strong>QuayBot</strong> 与 macOS / Windows / Linux 桌面宿主机客户端 <strong>acdRemote</strong>——集 <strong>E2EE v2/v3 零信任加密中继</strong>、<strong>DSH / Antigravity / Codex / Hermes 四端聚合</strong>、<strong>手机端内置 BOT 虚拟浏览器（MCP）</strong>、<strong>PC 端可交互 BOT 虚拟屏与主屏幕共享</strong>、<strong>多 BOT 群聊调度</strong>、<strong>零暴露 SSH 隧道</strong>与<strong>本机自托管 DSH</strong> 于一身。</p>
 
 <p>
-  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/version-1.1.4-2563EB?style=flat-square" alt="Version" /></a>
-  <img src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform" />
+  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/QuayBot-1.1.8-2563EB?style=flat-square" alt="QuayBot Version" /></a>
+  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/acdRemote-1.2.0-0D9488?style=flat-square" alt="acdRemote Version" /></a>
+  <img src="https://img.shields.io/badge/platform-Android%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux-3DDC84?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.20-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
-  <img src="https://img.shields.io/badge/E2EE-v2%20AES--256--GCM-0EA5E9?style=flat-square" alt="E2EE v2" />
+  <img src="https://img.shields.io/badge/E2EE-v2%2Fv3%20AES--256--GCM-0EA5E9?style=flat-square" alt="E2EE v2/v3" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-10B981?style=flat-square" alt="License" /></a>
 </p>
 
@@ -24,6 +25,7 @@
 
 <p>
   <a href="#核心亮点">核心亮点</a> •
+  <a href="#acdremote-桌面端控制台">acdRemote 桌面端</a> •
   <a href="#手机端-bot-虚拟浏览器">手机端虚拟浏览器</a> •
   <a href="#pc-端-bot-虚拟屏">PC 端虚拟屏</a> •
   <a href="#多-bot-通信与群聊协作">BOT 群聊协作</a> •
@@ -52,6 +54,7 @@
 | **PC 端 BOT 虚拟屏** | 手机远程实时看清并接管 PC 上 BOT 的桌面操作，低带宽不卡顿 | `DSH1` 二进制增量瓦片流（WebSocket 双向复用）+ 跨平台 MicroVM（Linux / WSL2 / macOS VZ）+ 物理全屏触控与 `NEED_HUMAN` 接管 |
 | **多 BOT 通信与群聊协作** | 单 Agent 上下文过载，复杂任务需要多角色分工、讨论与接力 | `/botmode/api/*` 团队编排 + 自动/主控群聊调度 + 独立模型/审批/会话槽位 + 审批/提问/接管高优推送 + 定时例程与产物收发 |
 | **Remote 端到端加密策略** | 跨公网中转不能信任中继服务器，且要兼顾扫码、口令与账号免密 | **E2EE v2**（ECDH P-256 + HKDF-SHA256 + AES-256-GCM + `tunnelId` 强域分离）+ 零知识 PBKDF2 口令认证 + 中转盲转发 + PSK 在线轮换 |
+| **acdRemote 桌面端** | 一台电脑同时托管多个 Agent，需要跨平台后台托盘与零配置安全中继 | 已合并至 [`acdRemote/`](./acdRemote/)；聚合 **DSH / Antigravity / Codex / Hermes** 四端、内置 BotScreen 与主屏幕共享、系统钥匙串保险库、LAN 直连不限速与五项自检 |
 
 ### 实机展示
 
@@ -64,6 +67,42 @@
 | <img src="./docs/images/screenshots/performance.jpg" alt="性能用量面板" width="240" /> | <img src="./docs/images/screenshots/workspace-home.jpg" alt="工作区主页" width="240" /> | <img src="./docs/images/screenshots/session-list.jpg" alt="会话列表" width="240" /> |
 
 </div>
+
+---
+
+## acdRemote 桌面端控制台
+
+[`acdRemote`](./acdRemote/) 现已正式并入本仓库，为 **macOS（arm64 / x64）**、**Windows（x64）** 与 **Linux（x64）** 提供统一的桌面登录与 E2EE 聚合中继宿主机客户端。登录一个账号即可将本机的 **DSH Web**、**Antigravity Desktop Hub**、**Codex** 与 **Hermes Gateway** 四端能力、内置 **BotScreen 虚拟屏** 与 **主屏幕共享** 安全挂载到同一加密节点。
+
+> 以下界面截图已对真实邮箱、设备 ID、公网入口后缀、指纹、局域网 IP 及主机名做脱敏遮挡处理。
+
+### 1. 运行总览
+
+<div align="center">
+  <img src="./docs/images/screenshots/acdremote-overview.png" alt="acdRemote 运行总览界面" width="820" />
+</div>
+
+- **单节点状态与快速复制**：顶部集中展示本地 E2EE 代理端口、中继在线状态、设备指纹与「E2EE 严格零知识」标识，支持一键复制 **设备 ID**、**公网入口** 与 **局域网直连** 地址。
+- **四端服务自动探测与挂载**：实时显示 **DSH Web**（对话与虚拟屏）、**Antigravity**（Desktop Hub / ConnectRPC）、**Codex**（app-server 共享守护进程）与 **Hermes**（Gateway / 账号密码认证）的挂载状态、版本与端口，绝不强杀或重启运行中的现有进程。
+- **屏幕能力与中继泳道**：同页管理 **BotScreen 虚拟屏** 与 **主屏幕共享**（macOS ScreenCaptureKit / Windows DXGI / Linux X11，支持 LAN 码率/帧率无限制与一键启停），底部汇总中继泳道、故障转移与重连次数。
+
+### 2. 账号与中继 / 网络与安全策略
+
+<div align="center">
+  <img src="./docs/images/screenshots/acdremote-account-relay.png" alt="acdRemote 账号与中继及网络与安全策略界面" width="820" />
+</div>
+
+- **客户端与系统钥匙串保护**：清晰呈现客户端版本（`1.2.0`）、安全存储状态（macOS 钥匙串 `safeStorage` 密文保险库）、旧版数据迁移结果与系统登录项状态；支持一键勾选开机静默自启、打开数据目录与跳转系统登录项设置。
+- **LAN 不限速与中继独立限流**：可自定义本地 E2EE 代理端口、局域网直连端口、DSH / Hermes 固定端口与数据目录，并独立配置中继桌面码率上限（kbps）、帧率上限（fps）、文件限速（MB/s）与单文件大小上限（MB，填 `0` 为不限）；**局域网直连始终不受码率、帧率与文件大小限制**。
+
+### 3. 日志与全链路诊断
+
+<div align="center">
+  <img src="./docs/images/screenshots/acdremote-logs-diagnostics.png" alt="acdRemote 日志与全链路诊断界面" width="820" />
+</div>
+
+- **五项全链路自检**：点击右上角 **「运行五项自检」**，一次性检查 DSH、Antigravity、Codex、Hermes 与中继连通性。
+- **实时日志排障终端**：支持按日志级别筛选、一键复制与清空；左下角状态栏常驻显示当前节点状态与登录账号，方便配合移动端快速定位连接与权限问题（如 macOS 屏幕录制授权提醒）。
 
 ---
 
@@ -250,9 +289,32 @@ app/src/main/java/com/dsh/remote/
 
 ### 直接安装发行版
 
-前往 [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) 下载最新单一发行安装包 `QuayBot-1.1.4.apk`（无混淆完整包，支持应用内后续自动检测与更新）。
+前往 [GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) 下载对应平台安装包：
 
-### 源码构建
+- **Android 客户端（`v*`）**：下载 `QuayBot-1.1.8.apk`（无混淆完整包，支持应用内自动检测与更新）。
+- **acdRemote 桌面端（`acdremote-v*`）**：
+  - **macOS（arm64 / x64）**：`acdRemote-1.2.0-mac-<arch>.dmg` / `.zip`（若为 ad-hoc 本地签名版本，首次打开如提示“无法验证开发者”，可执行 `xattr -cr /Applications/acdRemote.app` 后启动）；
+  - **Windows（x64）**：`acdRemote-1.2.0-win-x64-setup.exe`（安装器） / `-portable.exe`（便携版）；
+  - **Linux（x64）**：`acdRemote-1.2.0-linux-x86_64.AppImage` / `amd64.deb`；
+  - **校验文件**：`SHA256SUMS.txt`。
+
+> 说明：桌面端 Release 使用独立标签 `acdremote-v*`，不会影响 QuayBot Android App 对最新版 APK 的更新检测。
+
+### acdRemote 源码运行与打包
+
+```bash
+cd acdRemote
+npm install
+npm test                    # 运行单元测试
+npm run electron            # 以桌面窗口 + 系统托盘模式启动
+npm run desktop:build:mac:local # 本机 macOS ad-hoc 测试包
+npm run desktop:build:win   # Windows NSIS / Portable
+npm run desktop:build:linux # Linux AppImage / deb
+```
+
+更多细节见 [`acdRemote/README.md`](./acdRemote/README.md)。
+
+### Android 源码构建
 
 - **环境要求**：JDK 17+（CI 使用 JDK 21）、Android SDK 34（`minSdk 26` / Android 8.0+）、仓库内置 Gradle Wrapper。
 
@@ -264,7 +326,7 @@ echo "sdk.dir=$HOME/android-sdk" > local.properties
 # 运行单元测试
 ./gradlew :app:testDebugUnitTest
 
-# 构建统一发行版 APK（无混淆）-> dist/QuayBot-1.1.4.apk
+# 构建统一发行版 APK（无混淆）-> dist/QuayBot-1.1.8.apk
 ./gradlew :app:assembleRelease
 ```
 
@@ -299,6 +361,7 @@ keyPassword=...
 - [Bot 形象模块（Image-bot / Grok 引擎）](./docs/BOT-AVATAR.md)
 - [逐轮故障复盘（真机日志 → 根因 → 修法）](./docs/DELIVERY.md)
 - [会话菜单 API 映射](./docs/SESSION-MENU-API-MAPPING.md) / [设置 API 映射](./docs/SETTINGS-API-MAPPING.md)
+- [`acdRemote/`](./acdRemote/) — 三端桌面聚合中继宿主机客户端（Electron + 零依赖核心引擎 + 内置虚拟屏/主屏幕共享）
 - [`server/`](./server/) — 远端初始化脚本、`launchd` / `systemd` 单元与 `Caddyfile`
 
 ---

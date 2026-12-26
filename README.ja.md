@@ -2,17 +2,18 @@
 
 <img src="./docs/images/logo.png" alt="QuayBot Logo" width="160" />
 
-<h1>QuayBot</h1>
+<h1>QuayBot &amp; acdRemote</h1>
 
-<p><strong>DeepSeek Harness（DSH）とマルチ BOT チームを、いつでもどこでも手元に。</strong><br/>
-AI エージェントのオーケストレーションと人機協調のためのオープンソース Android ネイティブクライアント——<strong>E2EE v2 ゼロトラスト暗号化リレー</strong>、<strong>スマホ内蔵 BOT 仮想ブラウザ（MCP）</strong>、<strong>PC 側インタラクティブ BOT 仮想スクリーン</strong>、<strong>マルチ BOT グループチャット</strong>、<strong>ポート非公開 SSH トンネル</strong>、<strong>端末ローカル DSH</strong> を一つに統合。</p>
+<p><strong>DeepSeek Harness（DSH）とマルチ BOT チームを、いつでもどこでも手元に。4 エージェント統合デスクトップリレー付き。</strong><br/>
+AI エージェントのオーケストレーションと人機協調のためのオープンソース統合基盤：Android ネイティブクライアント <strong>QuayBot</strong> と macOS / Windows / Linux デスクトップホストクライアント <strong>acdRemote</strong>——<strong>E2EE v2/v3 ゼロトラスト暗号化リレー</strong>、<strong>DSH / Antigravity / Codex / Hermes 統合</strong>、<strong>スマホ内蔵 BOT 仮想ブラウザ（MCP）</strong>、<strong>PC 側インタラクティブ仮想スクリーン＆物理画面共有</strong>、<strong>マルチ BOT グループチャット</strong>、<strong>SSH トンネル</strong>、<strong>端末ローカル DSH</strong> を一つに統合。</p>
 
 <p>
-  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/version-1.1.4-2563EB?style=flat-square" alt="Version" /></a>
-  <img src="https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform" />
+  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/QuayBot-1.1.8-2563EB?style=flat-square" alt="QuayBot Version" /></a>
+  <a href="https://github.com/kdczyz/dsh-quaybot/releases"><img src="https://img.shields.io/badge/acdRemote-1.2.0-0D9488?style=flat-square" alt="acdRemote Version" /></a>
+  <img src="https://img.shields.io/badge/platform-Android%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux-3DDC84?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.0.20-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
-  <img src="https://img.shields.io/badge/E2EE-v2%20AES--256--GCM-0EA5E9?style=flat-square" alt="E2EE v2" />
+  <img src="https://img.shields.io/badge/E2EE-v2%2Fv3%20AES--256--GCM-0EA5E9?style=flat-square" alt="E2EE v2/v3" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-10B981?style=flat-square" alt="License" /></a>
 </p>
 
@@ -24,6 +25,7 @@ AI エージェントのオーケストレーションと人機協調のため�
 
 <p>
   <a href="#主なハイライト">ハイライト</a> •
+  <a href="#acdremote-デスクトップコンソール">acdRemote デスクトップ</a> •
   <a href="#スマホ内蔵-bot-仮想ブラウザ">スマホ仮想ブラウザ</a> •
   <a href="#pc-側-bot-仮想スクリーン">PC 仮想スクリーン</a> •
   <a href="#マルチ-bot-通信とグループチャット">BOT グループチャット</a> •
@@ -52,6 +54,43 @@ AI エージェントのオーケストレーションと人機協調のため�
 | **PC 側 BOT 仮想スクリーン** | モバイル回線からでも PC 上の BOT デスクトップを低遅延・低帯域で監視／操作したい | WebSocket 双方向多重化の `DSH1` バイナリ差分タイルストリーム + クロスプラットフォーム MicroVM（Linux / WSL2 / macOS VZ）+ 物理全画面タッチ＆`NEED_HUMAN` 引き継ぎ |
 | **マルチ BOT 通信＆グループチャット** | 単一エージェントのコンテキスト過負荷を超え、専門ロールで議論・分担したい | `/botmode/api/*` チーム編成 + `auto` / `leadBotId` ルーム制御 + BOT 別モデル／承認ポリシー／複数チャットスロット + 高優先度通知・定期ルーチン・成果物送受信 |
 | **Remote 暗号化戦略（E2EE v2）** | 中継サーバーを信頼せずにインターネット越しで安全かつ手軽にリモート接続したい | **E2EE v2**（ECDH P-256 + HKDF-SHA256 + AES-256-GCM + `tunnelId` 強ドメイン分離）+ ゼロ知識 PBKDF2 パスワード認証 + ブラインド中継 + PSK オンラインローテーション |
+| **acdRemote デスクトップ** | 1 台の PC で複数エージェントを統合し、安全な常駐リレーを提供したい | [`acdRemote/`](./acdRemote/) に統合済；**DSH / Antigravity / Codex / Hermes** 統合、仮想／物理画面共有、OS キーチェーン保管、LAN 無制限直結＆5 項目自己診断 |
+
+---
+
+## acdRemote デスクトップコンソール
+
+[`acdRemote`](./acdRemote/) は本リポジトリへ統合された **macOS（arm64 / x64）**・**Windows（x64）**・**Linux（x64）** 向けのデスクトップログイン＆ E2EE 統合リレークライアントです。1 つのアカウントでログインするだけで、**DSH Web**・**Antigravity Desktop Hub**・**Codex**・**Hermes Gateway** の 4 エージェント、内蔵 **BotScreen 仮想スクリーン**、**物理主画面共有** を単一の暗号化ノードに集約できます。
+
+> スクリーンショット内のメールアドレス・デバイス ID・公開 URL 末尾・フィンガープリント・LAN IP・ホスト名はマスク処理済みです。
+
+### 1. 実行概要
+
+<div align="center">
+  <img src="./docs/images/screenshots/acdremote-overview.png" alt="acdRemote 実行概要画面" width="820" />
+</div>
+
+- **単一ノード状態とワンクリックコピー**：ローカル E2EE プロキシポート、リレー接続状態、デバイスフィンガープリント、「E2EE 厳格ゼロ知識」バッジを表示し、**デバイス ID**・**公開エントリ URL**・**LAN 直結 URL** を即座にコピー可能。
+- **4 エージェントの自動検出＆接続**：稼働中の **DSH Web**、**Antigravity**（Desktop Hub / ConnectRPC）、**Codex**（共有 `app-server`）、**Hermes**（Gateway / ID・パスワード認証）を既存プロセスを止めずに自動接続。
+- **画面共有とリレーレーン**：**BotScreen 仮想スクリーン** と **主画面共有**（macOS ScreenCaptureKit / Windows DXGI / Linux X11、LAN 直結時はビットレート・フレームレート無制限）を同画面で管理し、フェイルオーバー・再接続回数も確認可能。
+
+### 2. アカウントとリレー／ネットワーク＆セキュリティポリシー
+
+<div align="center">
+  <img src="./docs/images/screenshots/acdremote-account-relay.png" alt="acdRemote アカウント・リレー設定画面" width="820" />
+</div>
+
+- **OS キーチェーン暗号化保管**：クライアントバージョン（`1.2.0`）、macOS キーチェーン（`safeStorage`）暗号化状態、旧データ移行状況、ログイン項目設定を確認・管理でき、バックグラウンド自動起動やデータディレクトリ表示をワンクリックで操作可能。
+- **LAN 無制限＆リレー個別上限**：ローカル E2EE ポート、LAN 直結ポート、DSH / Hermes の固定ポート・データディレクトリに加え、リレー経由のみに適用されるデスクトップ最大ビットレート（kbps）・フレームレート（fps）・ファイル転送速度上限（MB/s）・単一ファイルサイズ上限（MB、`0` で無制限）を細かく設定可能。
+
+### 3. ログと全経路診断
+
+<div align="center">
+  <img src="./docs/images/screenshots/acdremote-logs-diagnostics.png" alt="acdRemote ログ・診断画面" width="820" />
+</div>
+
+- **5 項目セルフチェック**：右上の **「运行五项自检」** ボタンから DSH / Antigravity / Codex / Hermes / リレー疎通を一括検証。
+- **リアルタイムログ端末**：ログレベル絞り込み・コピー・消去に対応。左下のアカウントカードにノード状態とログイン情報を常時表示し、macOS 画面収録権限などのトラブル切り分けが容易です。
 
 ---
 
@@ -226,9 +265,32 @@ app/src/main/java/com/dsh/remote/
 
 ### リリース版の直接インストール
 
-[GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) から統一リリース APK `QuayBot-1.1.4.apk`（難読化なし・単一パッケージ、アプリ内自動更新対応）をダウンロードしてインストールしてください。
+[GitHub Releases](https://github.com/kdczyz/dsh-quaybot/releases) から各プラットフォーム向けパッケージをダウンロードできます：
 
-### ソースからのビルド
+- **Android クライアント（`v*`）**：`QuayBot-1.1.8.apk`（難読化なし・単一パッケージ、アプリ内自動更新対応）。
+- **acdRemote デスクトップ（`acdremote-v*`）**：
+  - **macOS（arm64 / x64）**：`acdRemote-1.2.0-mac-<arch>.dmg` / `.zip`（ad-hoc 署名版で起動警告が出る場合は `xattr -cr /Applications/acdRemote.app` を実行）；
+  - **Windows（x64）**：`acdRemote-1.2.0-win-x64-setup.exe`（インストーラー） / `-portable.exe`（ポータブル版）；
+  - **Linux（x64）**：`acdRemote-1.2.0-linux-x86_64.AppImage` / `amd64.deb`；
+  - **チェックサム**：`SHA256SUMS.txt`。
+
+> 注：デスクトップ版は専用タグ `acdremote-v*` で公開されるため、Android アプリの自動更新判定には影響しません。
+
+### acdRemote のソース実行・ビルド
+
+```bash
+cd acdRemote
+npm install
+npm test
+npm run electron
+npm run desktop:build:mac:local
+npm run desktop:build:win
+npm run desktop:build:linux
+```
+
+詳細は [`acdRemote/README.md`](./acdRemote/README.md) を参照してください。
+
+### Android のソースからのビルド
 
 - **環境要件**：JDK 17+（CI は JDK 21）、Android SDK 34（`minSdk 26` / Android 8.0+）、内蔵 Gradle Wrapper。
 
@@ -240,7 +302,7 @@ echo "sdk.dir=$HOME/android-sdk" > local.properties
 # ユニットテスト実行
 ./gradlew :app:testDebugUnitTest
 
-# 統一リリース APK をビルド -> dist/QuayBot-1.1.4.apk
+# 統一リリース APK をビルド -> dist/QuayBot-1.1.8.apk
 ./gradlew :app:assembleRelease
 ```
 
@@ -275,6 +337,7 @@ keyPassword=...
 - [Bot アバターモジュール](./docs/BOT-AVATAR.md)
 - [実機トラブルシューティング記録](./docs/DELIVERY.md)
 - [セッションメニュー API マッピング](./docs/SESSION-MENU-API-MAPPING.md) / [設定 API マッピング](./docs/SETTINGS-API-MAPPING.md)
+- [`acdRemote/`](./acdRemote/) — 3 プラットフォーム対応デスクトップ統合リレークライアント（Electron + ゼロ依存コア + 仮想／主画面共有）
 - [`server/`](./server/) — リモートホスト構築スクリプト、`launchd` / `systemd` ユニット、`Caddyfile`
 
 ---
